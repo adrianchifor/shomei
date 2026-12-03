@@ -185,6 +185,13 @@ shomei ssh --tailscale --proxy https://shomei.example.ts.net:8443 ubuntu@deploy.
 
 After a successful YubiKey approval, Shomei sets the calling device's attribute for `ttl_seconds` (default 300, range 1 to 3600) and starts OpenSSH directly to the requested destination. The approval applies to all matching tailnet grants during that window. Removing a YubiKey from the Shomei allowlist blocks new approvals. To revoke an approval early, remove the device's attribute in Tailscale. [Tailscale attribute expiry](https://tailscale.com/docs/features/tailscale-accessbot-jit#set-custom-posture-attributes-by-using-the-api)
 
+## Post-quantum cryptography
+
+- **Key exchange.** Every TLS listener and the CLI offer X25519MLKEM768 first, so traffic recorded today stays private against a future quantum computer. Clients without it fall back to X25519 or P-256 and still connect. Shomei cannot refuse the fallback. Current Chrome and Firefox use the hybrid group, and curl does when built against OpenSSL 3.5 or later.
+- **mTLS client certificates.** The client CA, client keys, and CSRs use ML-DSA-65. The gateway rejects a CSR in any other algorithm, so run the same release of the CLI and the gateway. A TLS client other than `shomei` needs ML-DSA support to use an exported certificate, such as OpenSSL 3.5 or later.
+- **Not post-quantum.** YubiKey approvals are ECDSA P-256 signatures, which the hardware requires. The gateway's server certificate uses whatever algorithm its CA issued. Forging either takes a quantum computer at the time of the attack. Recorded traffic does not help.
+- **SSH.** OpenSSH negotiates its own key exchange inside the relay, independent of Shomei.
+
 ## Verify the integration
 
 - For HTTP, check that an unauthenticated API request returns `401` and a browser `GET` redirects to login. Approve one request and verify it reaches the intended upstream.
