@@ -26,7 +26,6 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use crypto_glue::traits::EncodeDer;
-use rcgen::SubjectPublicKeyInfo;
 use ring::digest::{SHA256, digest};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
@@ -150,9 +149,9 @@ pub enum Grant {
         next: String,
     },
     BrowserApproval(crate::http::approval::Intent),
-    Tcp(SubjectPublicKeyInfo),
+    Tcp(crate::tls::ClientKey),
     Forward {
-        key: SubjectPublicKeyInfo,
+        key: crate::tls::ClientKey,
         scope: usize,
     },
     ForwardHttp {

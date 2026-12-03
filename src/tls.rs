@@ -5,10 +5,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use aws_lc_rs::signature::{ML_DSA_65, UnparsedPublicKey};
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType,
     ExtendedKeyUsagePurpose, IsCa, Issuer as CertificateIssuer, KeyPair, KeyUsagePurpose,
-    PKCS_ECDSA_P256_SHA256, PublicKeyData, SerialNumber, SubjectPublicKeyInfo,
+    PKCS_ML_DSA_65, PublicKeyData, SerialNumber, SignatureAlgorithm,
 };
 use rustls::{
     RootCertStore, ServerConfig,
@@ -19,11 +20,36 @@ use serde::Serialize;
 use time::OffsetDateTime;
 use tokio_rustls::TlsAcceptor;
 use x509_parser::{
-    certification_request::X509CertificationRequest, oid_registry::OID_SIG_ECDSA_WITH_SHA256,
-    parse_x509_certificate, prelude::FromDer,
+    asn1_rs::{Oid, oid},
+    certification_request::X509CertificationRequest,
+    parse_x509_certificate,
+    prelude::FromDer,
+    x509::AlgorithmIdentifier,
 };
 
 const CLIENT_NAME: &str = "Shomei TCP Client ";
+const ID_ML_DSA_65: Oid<'static> = oid!(2.16.840.1.101.3.4.3.18);
+
+/// An ML-DSA-65 public key whose owner proved possession of the private key.
+pub struct ClientKey(Vec<u8>);
+
+#[cfg(test)]
+impl ClientKey {
+    pub fn of(key: &KeyPair) -> Self {
+        assert_eq!(key.algorithm(), &PKCS_ML_DSA_65);
+        Self(key.der_bytes().to_vec())
+    }
+}
+
+impl PublicKeyData for ClientKey {
+    fn der_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    fn algorithm(&self) -> &'static SignatureAlgorithm {
+        &PKCS_ML_DSA_65
+    }
+}
 
 pub struct Identity {
     certs: Vec<CertificateDer<'static>>,
@@ -93,7 +119,7 @@ pub struct ClientCertificate {
 
 impl Issuer {
     pub fn new() -> Result<Self> {
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+        let key = KeyPair::generate_for(&PKCS_ML_DSA_65)?;
         let mut params = named_certificate("Shomei TCP Client CA");
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
@@ -104,15 +130,11 @@ impl Issuer {
 
     pub fn issue(
         &self,
-        public_key: &SubjectPublicKeyInfo,
+        public_key: &ClientKey,
         ttl: u64,
         generation: u64,
         target: usize,
     ) -> Result<ClientCertificate> {
-        ensure!(
-            public_key.algorithm() == &PKCS_ECDSA_P256_SHA256,
-            "client key must use P-256"
-        );
         let now = unix_seconds()?;
         let expires_at = now + ttl;
         let mut params = named_certificate(&format!("{CLIENT_NAME}{generation}/{target}"));
@@ -141,22 +163,24 @@ fn named_certificate(name: &str) -> CertificateParams {
     params
 }
 
-pub fn csr_key(pem: &str) -> Result<SubjectPublicKeyInfo> {
-    ensure!(pem.len() <= 4096, "CSR exceeds 4096 bytes");
+pub fn csr_key(pem: &str) -> Result<ClientKey> {
+    ensure!(pem.len() <= 8192, "CSR exceeds 8192 bytes");
     let der = CertificateSigningRequestDer::from_pem_slice(pem.as_bytes())?;
     let (rest, request) = X509CertificationRequest::from_der(der.as_ref())
         .map_err(|_| anyhow::anyhow!("invalid CSR DER"))?;
     ensure!(rest.is_empty(), "unexpected data after CSR");
-    let key = SubjectPublicKeyInfo::from_der(request.certification_request_info.subject_pki.raw)?;
+    let info = &request.certification_request_info;
+    let ml_dsa_65 =
+        |id: &AlgorithmIdentifier<'_>| id.algorithm == ID_ML_DSA_65 && id.parameters.is_none();
     ensure!(
-        key.algorithm() == &PKCS_ECDSA_P256_SHA256
-            && request.signature_algorithm.algorithm == OID_SIG_ECDSA_WITH_SHA256,
-        "CSR must use P-256 and SHA-256"
+        ml_dsa_65(&info.subject_pki.algorithm) && ml_dsa_65(&request.signature_algorithm),
+        "CSR must use ML-DSA-65; upgrade the shomei CLI if it sent another algorithm"
     );
-    request
-        .verify_signature()
-        .context("invalid CSR signature")?;
-    Ok(key)
+    let key = info.subject_pki.subject_public_key.data.as_ref();
+    UnparsedPublicKey::new(&ML_DSA_65, key)
+        .verify(info.raw, request.signature_value.data.as_ref())
+        .map_err(|_| anyhow::anyhow!("invalid CSR signature"))?;
+    Ok(ClientKey(key.to_vec()))
 }
 
 pub fn unix_seconds() -> Result<u64> {

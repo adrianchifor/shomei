@@ -103,7 +103,7 @@ async fn fixed_named_and_scoped_tcp_share_an_mtls_listener() {
                 .is_err()
         );
     }
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let key = KeyPair::generate_for(&PKCS_ML_DSA_65).unwrap();
     let csr = CertificateParams::default()
         .serialize_request(&key)
         .unwrap()

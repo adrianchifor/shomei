@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use http_body_util::Empty;
-use rcgen::{KeyPair, PublicKeyData, SubjectPublicKeyInfo, generate_simple_self_signed};
+use rcgen::{KeyPair, PKCS_ML_DSA_65, generate_simple_self_signed};
 use rustls::{
     ClientConfig, RootCertStore,
     pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, pem::PemObject},
@@ -220,8 +220,8 @@ async fn tcp_load(identity: &Identity, roots: RootCertStore) {
         },
     ));
 
-    let client_key = KeyPair::generate().unwrap();
-    let public = SubjectPublicKeyInfo::from_der(&client_key.subject_public_key_info()).unwrap();
+    let client_key = KeyPair::generate_for(&PKCS_ML_DSA_65).unwrap();
+    let public = crate::tls::ClientKey::of(&client_key);
     let cert = issuer_proxy
         .issuer
         .issue(&public, 300, 0, FIXED_TCP_GRANT)

@@ -238,7 +238,7 @@ async fn http_forward_requires_signed_approvals_or_scoped_sessions() {
     );
 
     let csr = CertificateParams::default()
-        .serialize_request(&KeyPair::generate().unwrap())
+        .serialize_request(&KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap())
         .unwrap()
         .pem()
         .unwrap();
@@ -1803,7 +1803,7 @@ async fn approves_one_request(u2f: bool) {
 
     let params = CertificateParams::default();
     let csr = params
-        .serialize_request(&KeyPair::generate().unwrap())
+        .serialize_request(&KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap())
         .unwrap()
         .pem()
         .unwrap();
