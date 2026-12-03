@@ -1,4 +1,4 @@
-use rcgen::{PKCS_ECDSA_P384_SHA384, generate_simple_self_signed};
+use rcgen::{PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_44, generate_simple_self_signed};
 use rustls::{
     ClientConfig,
     pki_types::{PrivatePkcs8KeyDer, ServerName},
@@ -74,16 +74,25 @@ async fn tcp_requires_the_issued_client_key_and_closes_at_expiry() {
         );
     }
 
-    let client_key = KeyPair::generate().unwrap();
+    let client_key = KeyPair::generate_for(&PKCS_ML_DSA_65).unwrap();
     let req = named_certificate("Fixture Client")
         .serialize_request(&client_key)
         .unwrap();
     let key = csr_key(&req.pem().unwrap()).unwrap();
-    let wrong_curve = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).unwrap();
-    let wrong_csr = named_certificate("Fixture Client")
-        .serialize_request(&wrong_curve)
-        .unwrap();
-    assert!(csr_key(&wrong_csr.pem().unwrap()).is_err());
+    for algorithm in [&PKCS_ECDSA_P256_SHA256, &PKCS_ML_DSA_44] {
+        let wrong_key = KeyPair::generate_for(algorithm).unwrap();
+        let wrong_csr = named_certificate("Fixture Client")
+            .serialize_request(&wrong_key)
+            .unwrap();
+        assert!(csr_key(&wrong_csr.pem().unwrap()).is_err());
+    }
+    let mut forged = req.der().to_vec();
+    *forged.last_mut().unwrap() ^= 1;
+    let forged = format!(
+        "-----BEGIN CERTIFICATE REQUEST-----\n{}\n-----END CERTIFICATE REQUEST-----\n",
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, forged)
+    );
+    assert!(csr_key(&forged).is_err());
     let granted = issuing_proxy
         .issuer
         .issue(&key, 3, 0, FIXED_TCP_GRANT)
@@ -97,7 +106,10 @@ async fn tcp_requires_the_issued_client_key_and_closes_at_expiry() {
     let chain = vec![cert];
     assert!(
         builder()
-            .with_client_auth_cert(chain.clone(), private_key(&KeyPair::generate().unwrap()))
+            .with_client_auth_cert(
+                chain.clone(),
+                private_key(&KeyPair::generate_for(&PKCS_ML_DSA_65).unwrap())
+            )
             .is_err()
     );
     let mut verified = connect(

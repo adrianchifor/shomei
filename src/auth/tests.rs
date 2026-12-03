@@ -1,6 +1,6 @@
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, CustomExtension, DnType, IsCa, Issuer,
-    KeyPair, KeyUsagePurpose, PublicKeyData, SigningKey, SubjectPublicKeyInfo,
+    KeyPair, KeyUsagePurpose, PublicKeyData, SigningKey,
 };
 use serde_cbor_2::Value::{self, Array, Bytes, Integer, Map, Text};
 use serde_json::json;
@@ -225,8 +225,8 @@ fn reloads_identities_and_consumes_single_use_challenges() {
             .is_err()
     );
     let previous = auth.start_login(Grant::Http, peer).unwrap();
-    let tcp_key = p256();
-    let public_key = SubjectPublicKeyInfo::from_der(&tcp_key.subject_public_key_info()).unwrap();
+    let tcp_key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
+    let public_key = crate::tls::ClientKey::of(&tcp_key);
     let challenge = auth.start_login(Grant::Tcp(public_key), peer).unwrap();
     let (Grant::Tcp(granted), 0) = auth
         .finish_login(assertion(&challenge, &operator, 0x05, 2))

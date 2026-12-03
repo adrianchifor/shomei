@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use hyper::http::uri::Authority;
-use rcgen::{CertificateParams, DnType, KeyPair, PKCS_ECDSA_P256_SHA256};
+use rcgen::{CertificateParams, DnType, KeyPair, PKCS_ML_DSA_65};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, pem::PemObject};
 use serde::Deserialize;
 use tokio::{
@@ -188,7 +188,7 @@ async fn open_relay(args: &SshArgs, host: &str) -> Result<ExitStatus> {
         .to_owned();
     let roots = trust_roots(&origin, args.ca_file.as_deref())?;
     let gateway = Gateway::new(origin, roots.clone())?;
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let key = KeyPair::generate_for(&PKCS_ML_DSA_65)?;
     let mut params = CertificateParams::default();
     params
         .distinguished_name

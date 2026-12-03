@@ -13,7 +13,7 @@ use clap::Args;
 use http_body_util::Empty;
 use hyper::{Method, Request, Uri, body::Bytes, header::HOST, http::uri::Authority};
 use hyper_util::rt::TokioIo;
-use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
+use rcgen::{CertificateParams, KeyPair, PKCS_ML_DSA_65};
 use rustls::{
     RootCertStore,
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject},
@@ -99,7 +99,7 @@ impl Credentials {
         target: Option<&Authority>,
     ) -> Result<Self> {
         let gateway = Gateway::new(origin.clone(), roots)?;
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+        let key = KeyPair::generate_for(&PKCS_ML_DSA_65)?;
         let csr = CertificateParams::default()
             .serialize_request(&key)?
             .pem()?;
