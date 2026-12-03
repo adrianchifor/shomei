@@ -165,3 +165,43 @@ pub(crate) fn server_fixture() -> (Identity, RootCertStore) {
 fn private_key(key: &KeyPair) -> PrivateKeyDer<'static> {
     PrivatePkcs8KeyDer::from(key.serialize_der()).into()
 }
+
+#[tokio::test]
+async fn handshakes_prefer_hybrid_post_quantum_key_exchange() {
+    use rustls::{NamedGroup, crypto::aws_lc_rs};
+
+    let identity = server_identity();
+    let mut roots = RootCertStore::empty();
+    roots.add(identity.certs[0].clone()).unwrap();
+    let tls = identity.server(None).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let _ = tls.accept(socket).await;
+        }
+    });
+    let classical = rustls::crypto::CryptoProvider {
+        kx_groups: vec![aws_lc_rs::kx_group::X25519],
+        ..aws_lc_rs::default_provider()
+    };
+    for (provider, expected) in [
+        (aws_lc_rs::default_provider(), NamedGroup::X25519MLKEM768),
+        (classical, NamedGroup::X25519),
+    ] {
+        let config = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth();
+        let socket = TcpStream::connect(addr).await.unwrap();
+        let stream = TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("localhost").unwrap(), socket)
+            .await
+            .unwrap();
+        let group = stream.get_ref().1.negotiated_key_exchange_group().unwrap();
+        assert_eq!(group.name(), expected);
+    }
+    server.await.unwrap();
+}
