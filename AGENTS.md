@@ -187,7 +187,7 @@ After a successful YubiKey approval, Shomei sets the calling device's attribute 
 
 ## Post-quantum cryptography
 
-- **Key exchange.** Every TLS listener and the CLI offer X25519MLKEM768 first, so traffic recorded today stays private against a future quantum computer. Clients without it fall back to X25519 or P-256 and still connect. Shomei cannot refuse the fallback. Current Chrome and Firefox use the hybrid group, and curl does when built against OpenSSL 3.5 or later.
+- **Key exchange.** Every TLS listener and the CLI offer X25519MLKEM768 first, so traffic recorded today stays private against a future quantum computer. Clients without it fall back to X25519 or P-256 and still connect. There is no setting to refuse the fallback. Current Chrome and Firefox use the hybrid group, and curl does when built against OpenSSL 3.5 or later.
 - **mTLS client certificates.** The client CA, client keys, and CSRs use ML-DSA-65. The gateway rejects a CSR in any other algorithm, so run the same release of the CLI and the gateway. A TLS client other than `shomei` needs ML-DSA support to use an exported certificate, such as OpenSSL 3.5 or later.
 - **Not post-quantum.** YubiKey approvals are ECDSA P-256 signatures, which the hardware requires. The gateway's server certificate uses whatever algorithm its CA issued. Forging either takes a quantum computer at the time of the attack. Recorded traffic does not help.
 - **SSH.** OpenSSH negotiates its own key exchange inside the relay, independent of Shomei.
