@@ -53,7 +53,7 @@ impl Identity {
     }
 
     fn server_config(&self, issuer: Option<&Issuer>) -> Result<ServerConfig> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let verifier = match issuer {
             Some(issuer) => {
                 let mut roots = RootCertStore::empty();
