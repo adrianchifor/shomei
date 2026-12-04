@@ -1,0 +1,52 @@
+name: Install Linux build tools
+description: Installs the packages the workspace needs to build on Linux, from cached .deb files when it can.
+
+inputs:
+  save:
+    description: Save the downloaded packages. Set it on the default branch only, because a cache saved from a tag is readable from that tag alone.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    # The runner image version is in the key because the packages depend on
+    # exact versions of libraries the image already has. A new image downloads
+    # them again.
+    - id: key
+      shell: bash
+      env:
+        PACKAGES: clang libclang-dev libudev-dev linux-libc-dev pkg-config
+      run: |
+        echo "packages=$PACKAGES" >> "$GITHUB_OUTPUT"
+        echo "key=apt-${ImageOS:-linux}-$(uname -m)-${ImageVersion:-unknown}-$(sha256sum <<< "$PACKAGES" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ~/.cache/shomei-apt
+        key: ${{ steps.key.outputs.key }}
+    - shell: bash
+      env:
+        PACKAGES: ${{ steps.key.outputs.packages }}
+      run: |
+        dir="$HOME/.cache/shomei-apt"
+        if compgen -G "$dir/*.deb" > /dev/null && sudo dpkg -i "$dir"/*.deb; then
+          echo "Installed from cached packages"
+          exit 0
+        fi
+        # No cache, or packages that no longer fit this image.
+        sudo rm -rf "$dir"
+        mkdir -p "$dir/partial"
+        read -ra packages <<< "$PACKAGES"
+        sudo apt-get update
+        sudo apt-get install -y \
+          -o Dir::Cache::archives="$dir" -o APT::Keep-Downloaded-Packages=true \
+          "${packages[@]}"
+        sudo chown -R "$(id -u):$(id -g)" "$dir"
+        rm -rf "$dir/partial" "$dir/lock"
+        # The image may already have every package, which downloads nothing.
+        touch "$dir/resolved"
+    - if: inputs.save == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ~/.cache/shomei-apt
+        key: ${{ steps.key.outputs.key }}
