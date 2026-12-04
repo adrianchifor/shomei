@@ -72,6 +72,8 @@ async fn http_load(identity: &Identity, roots: RootCertStore, dir: &std::path::P
         tcp_upstreams: Default::default(),
         protected_paths: None,
         protected_session_ttl_seconds: 0,
+        user_header: None,
+        user_headers: Default::default(),
         session_ttl_seconds: 600,
         tcp: Default::default(),
         tailscale_ssh: None,
@@ -112,7 +114,7 @@ async fn http_load(identity: &Identity, roots: RootCertStore, dir: &std::path::P
         let connector = connector.clone();
         let (cookie, _) = state.upstreams[&state.canonical]
             .sessions
-            .issue(state.auth.generation())
+            .issue(state.auth.generation(), None)
             .unwrap();
         let cookie =
             HeaderValue::from_str(cookie.to_str().unwrap().split_once(';').unwrap().0).unwrap();

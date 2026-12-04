@@ -66,8 +66,12 @@ pub struct Auth {
     _lock: File,
 }
 
+/// The person an allowlist entry names as the holder of a key, if it names one.
+pub type User = Option<Arc<str>>;
+
 struct Device {
     key: DeviceKey,
+    user: User,
     digest: [u8; 32],
     counter_file: PathBuf,
     counter: Mutex<u32>,
@@ -75,6 +79,7 @@ struct Device {
 
 struct VerifiedIdentity {
     key: DeviceKey,
+    user: User,
     fingerprint: [u8; 32],
 }
 
@@ -269,7 +274,7 @@ impl Auth {
         let mut verified = Vec::new();
         visit_identities(
             contents,
-            |record| {
+            |user, record| {
                 let key = record
                     .verify_for(&self.origin, &self.webauthn, &self.yubikeys)
                     .context("verify YubiKey identity")?;
@@ -279,7 +284,11 @@ impl Auth {
                 );
                 let public_key = key.credential().cred;
                 let fingerprint = sha256(&serde_json::to_vec(&(key.cred_id(), public_key))?);
-                verified.push(VerifiedIdentity { key, fingerprint });
+                verified.push(VerifiedIdentity {
+                    key,
+                    user: user.map(Arc::from),
+                    fingerprint,
+                });
                 Ok(())
             },
             reject,
@@ -293,14 +302,22 @@ impl Auth {
         previous: &HashMap<CredentialID, Arc<Device>>,
     ) -> Result<HashMap<CredentialID, Arc<Device>>> {
         let mut devices = HashMap::with_capacity(verified.len());
-        for VerifiedIdentity { key, fingerprint } in verified {
+        for VerifiedIdentity {
+            key,
+            user,
+            fingerprint,
+        } in verified
+        {
             let id = key.cred_id().clone();
+            // A key that changes hands is a new device, so that sessions
+            // issued under its old user end.
             let device = match previous.get(&id).filter(|device| {
                 device.digest == fingerprint
+                    && device.user == user
                     && std::mem::discriminant(&device.key) == std::mem::discriminant(&key)
             }) {
                 Some(device) => device.clone(),
-                None => Arc::new(Device::load(&self.counters_dir, key, fingerprint)?),
+                None => Arc::new(Device::load(&self.counters_dir, key, user, fingerprint)?),
             };
             devices.insert(id, device);
         }
@@ -367,10 +384,12 @@ impl Auth {
         })
     }
 
+    /// Verifies a signed challenge and returns what it approved, the allowlist
+    /// generation it was verified under, and the user of the key that signed.
     pub fn finish_login(
         &self,
         signed: SignedChallenge<PublicKeyCredential>,
-    ) -> Result<(Grant, u64), ApiError> {
+    ) -> Result<(Grant, u64, User), ApiError> {
         let Pending {
             authentication,
             grant,
@@ -413,7 +432,7 @@ impl Auth {
             return Err(UNAUTHORIZED);
         }
         device.update_counter(result.counter())?;
-        Ok((grant, generation))
+        Ok((grant, generation, device.user.clone()))
     }
 }
 
@@ -426,7 +445,7 @@ struct ClientContext {
 }
 
 impl Device {
-    fn load(directory: &Path, key: DeviceKey, digest: [u8; 32]) -> Result<Self> {
+    fn load(directory: &Path, key: DeviceKey, user: User, digest: [u8; 32]) -> Result<Self> {
         let counter_file = directory.join(B64.encode(digest));
         let initial = key.credential().counter;
         let counter = match fs::read_to_string(&counter_file) {
@@ -440,6 +459,7 @@ impl Device {
         };
         Ok(Self {
             key: key.without_attestation(),
+            user,
             digest,
             counter_file,
             counter: Mutex::new(counter),

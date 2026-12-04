@@ -115,29 +115,46 @@ fn decode_identity(token: &str, buffer: &mut [u8]) -> Result<(StaticIdentity, us
     Ok((identity, written))
 }
 
-/// Decodes an allowlist, one token per line with `#` comments. Each record
-/// goes to `visit`; a line that fails to decode or that `visit` refuses goes
-/// to `reject`, which may stop the walk by returning an error.
+/// Whether `name` can be the user of an allowlist entry: 1 to 64 characters
+/// from `A-Z a-z 0-9 . _ @ + -`, which are safe in a header value and a log.
+pub fn is_user_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._@+-".contains(&byte))
+}
+
+/// Decodes an allowlist, one entry per line with `#` comments. An entry is a
+/// token, or `user::token` to name the person who holds the key. Each record
+/// goes to `visit` with its user; a line that fails to decode or that `visit`
+/// refuses goes to `reject`, which may stop the walk by returning an error.
 pub fn visit_identities(
     contents: &[u8],
-    mut visit: impl FnMut(StaticIdentity) -> Result<()>,
+    mut visit: impl FnMut(Option<&str>, StaticIdentity) -> Result<()>,
     mut reject: impl FnMut(anyhow::Error) -> Result<()>,
 ) -> Result<()> {
     let mut buffer = vec![0; MAX_RECORD_BYTES];
     let mut remaining = MAX_IDENTITIES_BYTES as usize;
     for (index, line) in contents.split(|byte| *byte == b'\n').enumerate() {
-        let token = std::str::from_utf8(line)
+        let entry = std::str::from_utf8(line)
             .map(|line| line.split_once('#').map_or(line, |(entry, _)| entry).trim());
-        if token.is_ok_and(|token| token.is_empty()) {
+        if entry.is_ok_and(|entry| entry.is_empty()) {
             continue;
         }
         let limit = remaining.min(buffer.len());
-        if let Err(error) = token
+        if let Err(error) = entry
             .context("identity is not UTF-8")
-            .and_then(|token| decode_identity(token, &mut buffer[..limit]))
-            .and_then(|(record, bytes)| {
+            .and_then(|entry| {
+                let Some((user, token)) = entry.split_once("::") else {
+                    return Ok((None, entry));
+                };
+                ensure!(is_user_name(user), "invalid identity user name");
+                Ok((Some(user), token))
+            })
+            .and_then(|(user, token)| {
+                let (record, bytes) = decode_identity(token, &mut buffer[..limit])?;
                 remaining -= bytes;
-                visit(record)
+                visit(user, record)
             })
             .with_context(|| format!("identity on line {}", index + 1))
         {
@@ -150,6 +167,41 @@ pub fn visit_identities(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entry_can_name_the_user_who_holds_the_key() {
+        let walk = |contents: &str| {
+            let mut users = Vec::new();
+            let mut rejected = Vec::new();
+            visit_identities(
+                contents.as_bytes(),
+                |user, _| {
+                    users.push(user.map(str::to_owned));
+                    Ok(())
+                },
+                |error| {
+                    rejected.push(format!("{error:#}"));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            (users, rejected)
+        };
+        // The tokens are not identities, so every line is rejected: a valid
+        // user name gets as far as the token, an invalid one does not.
+        let (users, rejected) = walk(
+            "alice@example.test::shomei-id-v1:AA # her spare key\n\
+             bob smith::shomei-id-v1:AA\n::shomei-id-v1:AA\nshomei-id-v1:AA\n",
+        );
+        assert!(users.is_empty());
+        assert!(rejected[0].contains("line 1") && !rejected[0].contains("user name"));
+        assert!(rejected[1].contains("line 2: invalid identity user name"));
+        assert!(rejected[2].contains("line 3: invalid identity user name"));
+        assert!(rejected[3].contains("line 4") && !rejected[3].contains("user name"));
+        assert!(is_user_name("alice.b+ops@example.test"));
+        assert!(is_user_name(&"a".repeat(64)) && !is_user_name(&"a".repeat(65)));
+        assert!(!is_user_name("") && !is_user_name("a:b") && !is_user_name("a,b"));
+    }
 
     #[test]
     fn rejects_oversized_and_extra_compressed_data() {

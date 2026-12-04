@@ -48,8 +48,8 @@ use webauthn_rs::prelude::PublicKeyCredential;
 
 use crate::{
     Capacity, Slot, accept_tls,
-    auth::{ApiError, Auth, Grant, SignedChallenge},
-    config::{Config, Endpoint, HttpUpstreamConfig, ProtectedPath},
+    auth::{ApiError, Auth, Grant, SignedChallenge, User},
+    config::{Config, Endpoint, HttpUpstreamConfig, ProtectedPath, UserHeaders},
     session::{Sessions, session_value},
     tailscale::TailscaleSsh,
     tls::csr_key,
@@ -99,6 +99,7 @@ struct LoginTicket {
     host: Endpoint,
     next: String,
     generation: u64,
+    user: User,
     deadline: Instant,
 }
 
@@ -112,6 +113,7 @@ struct HttpUpstream {
     origin: Uri,
     protected_paths: Option<Vec<ProtectedPath>>,
     protected_session_ttl_seconds: u64,
+    user_headers: Option<UserHeaders>,
     sessions: Sessions,
 }
 
@@ -165,6 +167,8 @@ fn state_with_auth(
             upstream: origin,
             protected_paths: config.protected_paths,
             protected_session_ttl_seconds: None,
+            user_header: config.user_header,
+            user_headers: config.user_headers,
         });
     }
     sites.sort_by_key(|site| site.hostname.is_some());
@@ -173,6 +177,7 @@ fn state_with_auth(
         let protected_session_ttl_seconds = site
             .protected_session_ttl_seconds
             .unwrap_or(config.protected_session_ttl_seconds);
+        let user_headers = UserHeaders::parse(site.user_header.as_deref(), &site.user_headers)?;
         if let Some(host) = site.hostname {
             let host = Endpoint::parse(&host, port)?;
             hosts.insert(host.clone());
@@ -184,6 +189,7 @@ fn state_with_auth(
                             origin: origin.clone(),
                             protected_paths: site.protected_paths.clone(),
                             protected_session_ttl_seconds,
+                            user_headers: user_headers.clone(),
                             sessions: sessions(alias)?,
                         },
                     );
@@ -196,6 +202,7 @@ fn state_with_auth(
                     origin,
                     protected_paths: site.protected_paths,
                     protected_session_ttl_seconds,
+                    user_headers,
                     sessions,
                 },
             );
@@ -207,6 +214,7 @@ fn state_with_auth(
                         origin: origin.clone(),
                         protected_paths: site.protected_paths.clone(),
                         protected_session_ttl_seconds,
+                        user_headers: user_headers.clone(),
                         sessions: sessions(host)?,
                     },
                 );
@@ -684,7 +692,7 @@ async fn complete_login(
             .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown HTTP upstream"))?;
         let (cookie, _) = site
             .sessions
-            .issue(ticket.generation)
+            .issue(ticket.generation, ticket.user.as_deref())
             .map_err(ApiError::internal)?;
         let ticket = tickets.remove(&key).expect("ticket held under lock");
         (ticket, cookie)
@@ -1100,7 +1108,7 @@ async fn login_finish(
     Json(body): Json<SignedChallenge<PublicKeyCredential>>,
 ) -> Result<Response, ApiError> {
     auth_work(app, move |app| {
-        let (grant, generation) = app.auth.finish_login(body)?;
+        let (grant, generation, user) = app.auth.finish_login(body)?;
         check_generation(app, generation)?;
         match grant {
             Grant::Http => {
@@ -1109,7 +1117,9 @@ async fn login_finish(
                     .get(&app.canonical)
                     .ok_or_else(|| ApiError::internal("missing HTTP upstream"))?
                     .sessions;
-                let (cookie, expires_at) = session.issue(generation).map_err(ApiError::internal)?;
+                let (cookie, expires_at) = session
+                    .issue(generation, user.as_deref())
+                    .map_err(ApiError::internal)?;
                 Ok((
                     [(SET_COOKIE, cookie)],
                     Json(serde_json::json!({ "expires_at": expires_at })),
@@ -1127,7 +1137,7 @@ async fn login_finish(
                         "browser approval requires the gateway origin",
                     ));
                 }
-                app.approvals.issue(intent, generation)
+                app.approvals.issue(intent, generation, user)
             }
             Grant::BrowserLogin { host, next } => {
                 let key = Uuid::new_v4();
@@ -1147,6 +1157,7 @@ async fn login_finish(
                         host,
                         next,
                         generation,
+                        user,
                         deadline: now + Duration::from_secs(30),
                     },
                 );
@@ -1223,7 +1234,7 @@ async fn login_finish(
                     .get(scope)
                     .ok_or_else(|| ApiError::internal("missing forward sessions"))?;
                 let (token, expires_at) = sessions
-                    .issue_token(generation)
+                    .issue_token(generation, None)
                     .map_err(ApiError::internal)?;
                 Ok(Json(serde_json::json!({
                     "proxy_session": format!("{name}.{token}"),
@@ -1298,7 +1309,7 @@ async fn tailscale_finish(
         .map_err(ApiError::internal)?
         .ok_or(TAILSCALE_PEER_REQUIRED)?;
     let (generation, device) = auth_work(app.clone(), move |app| {
-        let (grant, generation) = app.auth.finish_login(signed)?;
+        let (grant, generation, _) = app.auth.finish_login(signed)?;
         if !matches!(grant, Grant::Tailscale(approved) if approved == device) {
             return Err(ApiError(
                 StatusCode::UNAUTHORIZED,
@@ -1411,7 +1422,7 @@ pub(crate) async fn approve_forward_http(
     }
     let signed = decode_assertion(token).map_err(|_| required)?;
     auth_work(app, move |app| {
-        let (grant, generation) = app.auth.finish_login(signed)?;
+        let (grant, generation, _) = app.auth.finish_login(signed)?;
         let Grant::ForwardHttp { scope } = grant else {
             return Err(ApiError(
                 StatusCode::UNAUTHORIZED,
@@ -1460,13 +1471,16 @@ async fn reverse(
         Err(error) => return error.into_response(),
     };
     let approval_policy = approval::policy(upstream, request.uri().path());
+    // Whoever approved this request, once a session, an approval or an
+    // assertion has shown it.
+    let mut user: User = None;
     if signed.is_none()
         && let Some(policy) = approval_policy
     {
         match approval::authorize(&app, &host, &request, policy) {
-            Ok(true) => {}
+            Ok(Some(approver)) => user = approver,
             Err(error) => return error.into_response(),
-            Ok(false) => {
+            Ok(None) => {
                 let mut response = ApiError(
                     StatusCode::UNAUTHORIZED,
                     "a fresh YubiKey approval is required",
@@ -1477,12 +1491,16 @@ async fn reverse(
             }
         }
     }
-    if upstream.protected_paths.is_none()
-        && signed.is_none()
-        && !upstream
+    let session_user = if upstream.protected_paths.is_none() && signed.is_none() {
+        upstream
             .sessions
             .verify(request.headers(), app.auth.generation())
-    {
+    } else {
+        Some(None)
+    };
+    if let Some(session_user) = session_user {
+        user = user.or(session_user);
+    } else {
         let mut response = if wants_login(&request) {
             let target = request
                 .uri()
@@ -1516,7 +1534,7 @@ async fn reverse(
             request.uri().path_and_query().cloned(),
         );
         let result = auth_work(app.clone(), move |app| {
-            let (grant, generation) = app.auth.finish_login(signed)?;
+            let (grant, generation, user) = app.auth.finish_login(signed)?;
             // An assertion bound to one request buys neither another request
             // nor a session.
             let accepted = match grant {
@@ -1533,22 +1551,23 @@ async fn reverse(
                 StatusCode::UNAUTHORIZED,
                 "HTTP authorization required",
             ))?;
-            Ok((generation, bound))
+            Ok((generation, bound, user))
         })
         .await;
         match result {
-            Ok((generation, bound)) => {
+            Ok((generation, bound, signer)) => {
+                user = signer;
                 if let Err(error) = check_generation(&app, generation) {
                     return error.into_response();
                 }
                 let cookie = if bound {
                     Ok(None)
                 } else if let Some(policy) = approval_policy {
-                    approval::issue_cookie(&app, &request, policy, generation)
+                    approval::issue_cookie(&app, &request, policy, generation, user.clone())
                 } else {
                     upstream
                         .sessions
-                        .issue(generation)
+                        .issue(generation, user.as_deref())
                         .map(|(cookie, _)| Some(cookie))
                         .map_err(ApiError::internal)
                 };
@@ -1597,6 +1616,9 @@ async fn reverse(
         ] {
             headers.remove(name);
         }
+    }
+    if let Some(identity) = &upstream.user_headers {
+        identity.apply(headers, user.as_deref());
     }
     headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
     if let Ok(host) = HeaderValue::from_str(&forwarded_host(&host)) {

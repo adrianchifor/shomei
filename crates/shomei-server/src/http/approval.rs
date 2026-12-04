@@ -21,11 +21,11 @@ use uuid::Uuid;
 
 use super::{App, HttpUpstream, PREFIX, RequestHost, reverse_endpoint};
 use crate::{
-    auth::ApiError,
+    auth::{ApiError, User},
     config::{Endpoint, http_path_is_unambiguous, http_path_matches},
 };
 
-pub(super) const HEADER: &str = "x-shomei-browser-approval";
+pub(crate) const HEADER: &str = "x-shomei-browser-approval";
 pub(super) const CHECK_PATH: &str = "/api/auth/browser/check";
 
 #[derive(Clone, Copy)]
@@ -150,6 +150,7 @@ pub(super) fn intent(app: &App, body: Start) -> Result<Intent, ApiError> {
 struct Permit {
     intent: Intent,
     generation: u64,
+    user: User,
     deadline: Instant,
 }
 
@@ -170,10 +171,11 @@ impl Approvals {
         &self,
         intent: Intent,
         generation: u64,
+        user: User,
     ) -> Result<axum::response::Response, ApiError> {
         let reusable = intent.ttl > 0;
         let origin = site_origin(&intent.host);
-        let id = self.store(intent, generation)?;
+        let id = self.store(intent, generation, user)?;
         Ok(Json(serde_json::json!({
             "approval": id,
             "reusable": reusable,
@@ -182,7 +184,7 @@ impl Approvals {
         .into_response())
     }
 
-    fn store(&self, intent: Intent, generation: u64) -> Result<Uuid, ApiError> {
+    fn store(&self, intent: Intent, generation: u64, user: User) -> Result<Uuid, ApiError> {
         let mut permits = self.permits.lock().map_err(ApiError::internal)?;
         let now = Instant::now();
         if permits.len() >= self.limit {
@@ -201,34 +203,38 @@ impl Approvals {
             Permit {
                 intent,
                 generation,
+                user,
                 deadline: now + Duration::from_secs(seconds),
             },
         );
         Ok(id)
     }
 
+    /// The user who approved `intent`, if permit `id` covers it.
+    /// `Some(None)` is an approval from a key with no user.
     fn accepts(
         &self,
         id: Uuid,
         intent: &Intent,
         generation: u64,
         consume: bool,
-    ) -> Result<bool, ApiError> {
+    ) -> Result<Option<User>, ApiError> {
         let mut permits = self.permits.lock().map_err(ApiError::internal)?;
         let Some(permit) = permits.get(&id) else {
-            return Ok(false);
+            return Ok(None);
         };
         if permit.deadline <= Instant::now() || permit.generation != generation {
             permits.remove(&id);
-            return Ok(false);
+            return Ok(None);
         }
         if !permit.intent.covers(intent) {
-            return Ok(false);
+            return Ok(None);
         }
+        let user = permit.user.clone();
         if consume && permit.intent.ttl == 0 {
             permits.remove(&id);
         }
-        Ok(true)
+        Ok(Some(user))
     }
 }
 
@@ -263,14 +269,15 @@ pub(super) fn same_origin_browser(
     valid && origins.next().is_none()
 }
 
+/// The user whose approval covers `request`, if one does.
 pub(super) fn authorize(
     app: &App,
     host: &Endpoint,
     request: &Request,
     policy: Policy<'_>,
-) -> Result<bool, ApiError> {
+) -> Result<Option<User>, ApiError> {
     let Some(path) = request.uri().path_and_query().cloned() else {
-        return Ok(false);
+        return Ok(None);
     };
     let authority = reverse_endpoint(request);
     let generation = app.auth.generation();
@@ -278,28 +285,28 @@ pub(super) fn authorize(
     let require_origin = !matches!(*request.method(), Method::GET | Method::HEAD);
     if let Some(value) = values.next() {
         let Some(id) = value.to_str().ok().and_then(|value| value.parse().ok()) else {
-            return Ok(false);
+            return Ok(None);
         };
         if values.next().is_some()
             || authority.as_ref() != Some(host)
             || !same_origin_browser(request.headers(), host, require_origin)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let intent = Intent::new(host.clone(), request.method().clone(), path, policy);
         return app.approvals.accepts(id, &intent, generation, true);
     }
     let Some(authority) = authority.filter(|_| policy.ttl > 0) else {
-        return Ok(false);
+        return Ok(None);
     };
     let headers = request.headers();
     if !headers.contains_key(COOKIE) {
-        return Ok(false);
+        return Ok(None);
     }
     if (headers.contains_key("sec-fetch-site") || headers.contains_key(ORIGIN))
         && !same_origin_browser(headers, &authority, require_origin)
     {
-        return Ok(false);
+        return Ok(None);
     }
     let intent = Intent::new(authority, request.method().clone(), path, policy);
     let name = intent.cookie_name();
@@ -313,10 +320,10 @@ pub(super) fn authorize(
             (key.trim() == name).then_some(value)
         });
     let Some(id) = tokens.next().and_then(|value| value.parse().ok()) else {
-        return Ok(false);
+        return Ok(None);
     };
     if tokens.next().is_some() {
-        return Ok(false);
+        return Ok(None);
     }
     app.approvals.accepts(id, &intent, generation, false)
 }
@@ -326,6 +333,7 @@ pub(super) fn issue_cookie(
     request: &Request,
     policy: Policy<'_>,
     generation: u64,
+    user: User,
 ) -> Result<Option<HeaderValue>, ApiError> {
     let ttl = policy.ttl;
     if ttl == 0 {
@@ -337,7 +345,7 @@ pub(super) fn issue_cookie(
     };
     let intent = Intent::new(host, request.method().clone(), path.clone(), policy);
     let name = intent.cookie_name();
-    let id = app.approvals.store(intent, generation)?;
+    let id = app.approvals.store(intent, generation, user)?;
     let cookie = format!("{name}={id}; Path=/; Max-Age={ttl}; Secure; HttpOnly; SameSite=Strict");
     HeaderValue::from_str(&cookie)
         .map(Some)
@@ -353,6 +361,7 @@ pub(super) async fn check(
     let ready = if let Some(id) = body.approval {
         app.approvals
             .accepts(id, &intent, app.auth.generation(), false)?
+            .is_some()
     } else {
         false
     };
@@ -414,14 +423,14 @@ mod tests {
                 policy(),
             )
         };
-        approvals.issue(intent(), 0).unwrap();
+        approvals.issue(intent(), 0, None).unwrap();
         let id = {
             let mut permits = approvals.permits.lock().unwrap();
             let (&id, permit) = permits.iter_mut().next().unwrap();
             permit.deadline = Instant::now();
             id
         };
-        assert!(!approvals.accepts(id, &intent(), 0, true).unwrap());
+        assert!(approvals.accepts(id, &intent(), 0, true).unwrap().is_none());
         assert!(approvals.permits.lock().unwrap().is_empty());
     }
 }

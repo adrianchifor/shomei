@@ -12,7 +12,7 @@ mod u2f;
 pub mod testing;
 
 pub use identity::{IdentitySetup, StaticIdentity, prepare_identity};
-pub use identity_list::{encode_identity, visit_identities};
+pub use identity_list::{encode_identity, is_user_name, visit_identities};
 pub use u2f::U2fPolicy;
 
 use std::{
