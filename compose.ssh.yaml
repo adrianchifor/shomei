@@ -3,6 +3,8 @@ name: shomei-ssh
 services:
   shomei:
     image: "${SHOMEI_IMAGE:-ghcr.io/adrianchifor/shomei:latest}"
+    # The image starts shomei-server, which takes the configuration path.
+    command: ["/etc/shomei/shomei.toml"]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

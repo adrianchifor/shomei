@@ -1,10 +1,12 @@
 *
 !Cargo.toml
 !Cargo.lock
-!src/
-!src/**
+!crates/
+!crates/**
 !assets/
 !assets/**
 !dist/
 !dist/shomei-linux-amd64
 !dist/shomei-linux-arm64
+!dist/shomei-server-linux-amd64
+!dist/shomei-server-linux-arm64

@@ -18,7 +18,7 @@ Audited by Mythos. [Audit report](audits/2026-11-security-audit.pdf) · [Pentest
 
 ## Quickstart
 
-Start a local deploy app behind Shomei and approve a deploy with your YubiKey. Run the commands in an empty directory with Docker Compose installed. The bundled TLS key is public and for loopback demos only. Use `init --u2f` for a YubiKey 4. Once Compose is up, you can also click Deploy in a browser that trusts `fixtures/localhost/ca.pem`. That CA can sign for any site, so trust it in a throwaway browser profile only. [Open the deploy demo](https://localhost:8443/)
+Start a local deploy app behind Shomei and approve a deploy with your YubiKey. Run the commands in an empty directory with Docker Compose installed. The bundled TLS certificate and its CA use ML-DSA-65, and the key is public and for loopback demos only. The `curl` calls below need a curl built against OpenSSL 3.5 or later, which `curl --version` shows. The curl bundled with macOS is not one. Use `init --u2f` for a YubiKey 4. Once Compose is up, you can also click Deploy in a browser that accepts ML-DSA certificates and trusts `fixtures/localhost/ca.pem`. That CA can sign for any site, so trust it in a throwaway browser profile only. [Open the deploy demo](https://localhost:8443/)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/adrianchifor/shomei/main/install.sh | sh
@@ -59,7 +59,7 @@ Stop the demo with `docker compose -f compose.ssh.yaml down`.
 
 ## Run your own gateway
 
-Save the example configuration as `local/config/shomei.toml`, set your origin and upstreams, and create a writable `local/state`. Save the Compose file alongside `local/` and run `docker compose up -d` to start `ghcr.io/adrianchifor/shomei:latest`. Keep upstream listeners private. Use absolute paths in the configuration, because relative paths resolve against the gateway's working directory. [Compose file](compose.yaml) · [Example configuration](shomei.example.toml)
+Save the example configuration as `local/config/shomei.toml`, set your origin and upstreams, and create a writable `local/state`. Save the Compose file alongside `local/` and run `docker compose up -d` to start `ghcr.io/adrianchifor/shomei:latest`. The image runs the gateway binary, `shomei-server`, and also includes the `shomei` CLI. To run the gateway without Docker, install `shomei-server` with `install-server.sh` and start it with `shomei-server path/to/shomei.toml`. Keep upstream listeners private. Use absolute paths in the configuration, because relative paths resolve against the gateway's working directory. [Compose file](compose.yaml) · [Example configuration](shomei.example.toml) · [Gateway installer](install-server.sh)
 
 | Setting | Purpose |
 | --- | --- |
@@ -196,3 +196,14 @@ Shomei verifies a YubiKey, sets a temporary posture attribute on the calling dev
 ```sh
 shomei ssh --tailscale --proxy https://shomei.example.ts.net:8443 ubuntu@deploy.example.ts.net
 ```
+
+## Rust SDK
+
+The repository is a Cargo workspace. The `shomei` CLI is a thin front end for `shomei-client`, so a Rust service can add that crate from crates.io with `cargo add shomei-client` to approve access and open tunnels itself. Releases publish `shomei-client` and `shomei-core` under the release version. [SDK guide](AGENTS.md#use-the-rust-sdk)
+
+| Crate | Purpose |
+| --- | --- |
+| [`shomei-server`](crates/shomei-server) | The gateway binary, `shomei-server`. |
+| [`shomei-cli`](crates/shomei-cli) | The `shomei` command. |
+| [`shomei-client`](crates/shomei-client) | Client SDK: enrollment, approvals, mTLS credentials, tunnels, and SSH. |
+| [`shomei-core`](crates/shomei-core) | Identity records and the YubiKey attestation policy that the gateway and clients share. |

@@ -30,13 +30,13 @@ jobs:
         include:
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            asset: shomei-linux-amd64
+            platform: linux-amd64
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            asset: shomei-linux-arm64
+            platform: linux-arm64
           - runner: macos-15
             target: aarch64-apple-darwin
-            asset: shomei-macos-arm64
+            platform: macos-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -64,17 +64,20 @@ jobs:
       - name: Test and build
         env:
           TARGET: ${{ matrix.target }}
-          ASSET: ${{ matrix.asset }}
+          PLATFORM: ${{ matrix.platform }}
           SHOMEI_VERSION: ${{ github.ref_name }}
         run: |
-          cargo "+$RUST_TOOLCHAIN" test --release --locked --target "$TARGET"
-          cargo "+$RUST_TOOLCHAIN" build --release --locked --target "$TARGET"
+          cargo "+$RUST_TOOLCHAIN" test --release --locked --workspace --target "$TARGET"
+          cargo "+$RUST_TOOLCHAIN" build --release --locked --workspace --target "$TARGET"
           mkdir -p dist
-          cp "target/$TARGET/release/shomei" "dist/$ASSET"
+          # shomei is the CLI and shomei-server the gateway.
+          for binary in shomei shomei-server; do
+            cp "target/$TARGET/release/$binary" "dist/$binary-$PLATFORM"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          name: binaries-${{ matrix.platform }}
+          path: dist/
           if-no-files-found: error
           retention-days: 1
 
@@ -93,7 +96,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: shomei-linux-*
+          pattern: binaries-linux-*
           merge-multiple: true
           path: dist
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
@@ -106,10 +109,18 @@ jobs:
         run: |
           for arch in amd64 arm64; do
             docker buildx build --platform "linux/$arch" --target release --load --tag "shomei-smoke:$arch" .
-            version=$(docker run --rm --network none --platform "linux/$arch" "shomei-smoke:$arch" --version)
-            printf '%s: %s\n' "$arch" "$version"
-            if [[ "$version" != "shomei $RELEASE_TAG" ]]; then
-              echo "::error::linux/$arch image reports '$version', expected 'shomei $RELEASE_TAG'"
+            for binary in shomei-server shomei; do
+              version=$(docker run --rm --network none --platform "linux/$arch" \
+                --entrypoint "/usr/local/bin/$binary" "shomei-smoke:$arch" --version)
+              printf '%s: %s\n' "$arch" "$version"
+              if [[ "$version" != "$binary $RELEASE_TAG" ]]; then
+                echo "::error::linux/$arch image reports '$version', expected '$binary $RELEASE_TAG'"
+                exit 1
+              fi
+            done
+            entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' "shomei-smoke:$arch")
+            if [[ "$entrypoint" != '["/usr/local/bin/shomei-server"]' ]]; then
+              echo "::error::linux/$arch image starts $entrypoint, expected shomei-server"
               exit 1
             fi
           done
@@ -152,7 +163,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: shomei-*
+          pattern: binaries-*
           merge-multiple: true
           path: dist
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
@@ -161,6 +172,9 @@ jobs:
             dist/shomei-linux-amd64
             dist/shomei-linux-arm64
             dist/shomei-macos-arm64
+            dist/shomei-server-linux-amd64
+            dist/shomei-server-linux-arm64
+            dist/shomei-server-macos-arm64
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -173,7 +187,11 @@ jobs:
             fixtures/deploy/index.html fixtures/deploy/deploy.js \
             fixtures/localhost/ca.pem fixtures/localhost/localhost.pem fixtures/localhost/localhost-key.pem
           cd dist
-          assets=(shomei-linux-amd64 shomei-linux-arm64 shomei-macos-arm64 shomei-deploy-example.tar.gz)
+          assets=(
+            shomei-linux-amd64 shomei-linux-arm64 shomei-macos-arm64
+            shomei-server-linux-amd64 shomei-server-linux-arm64 shomei-server-macos-arm64
+            shomei-deploy-example.tar.gz
+          )
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done
@@ -190,3 +208,60 @@ jobs:
           fi
           gh release upload --clobber -- "$RELEASE_TAG" "${assets[@]}" SHA256SUMS
           gh release edit --draft=false --latest -- "$RELEASE_TAG"
+
+  crates:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Linux tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev libudev-dev linux-libc-dev pkg-config
+      - name: Install Rust
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - name: Package and verify the SDK
+        id: package
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          # The manifest carries a placeholder version. Published crates take
+          # the release tag, and shomei-client requires that exact shomei-core.
+          sed -i -E \
+            -e "s/^version = \"[^\"]+\"$/version = \"$RELEASE_TAG\"/" \
+            -e "s/^(shomei-(core|client) = \{ path = \"[^\"]+\", version = )\"=[^\"]+\"/\1\"=$RELEASE_TAG\"/" \
+            Cargo.toml
+          if [[ "$(grep -c "version = \"=\?$RELEASE_TAG\"" Cargo.toml)" != 3 ]]; then
+            echo "::error::could not set the crate versions to $RELEASE_TAG"
+            exit 1
+          fi
+          # Cargo ignores this workspace's crypto-glue patch when it packages a
+          # crate, and the lockfile pins an rsa release that only the patched
+          # crypto-glue accepts. Resolve again, as a crates.io user would.
+          rm Cargo.lock
+          pending=()
+          for crate in shomei-core shomei-client; do
+            if curl -fsS -o /dev/null -A "shomei-release" "https://crates.io/api/v1/crates/$crate/$RELEASE_TAG"; then
+              echo "$crate $RELEASE_TAG is already published"
+            else
+              pending+=(-p "$crate")
+            fi
+          done
+          echo "pending=${pending[*]}" >> "$GITHUB_OUTPUT"
+          if (( ${#pending[@]} )); then
+            cargo "+$RUST_TOOLCHAIN" publish --dry-run --allow-dirty "${pending[@]}"
+          fi
+      # The build above ran every dependency's build script. The token is set
+      # only here, where nothing is compiled.
+      - name: Publish the SDK to crates.io
+        if: steps.package.outputs.pending != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          PENDING: ${{ steps.package.outputs.pending }}
+        run: |
+          read -ra pending <<< "$PENDING"
+          cargo "+$RUST_TOOLCHAIN" publish --no-verify --allow-dirty "${pending[@]}"

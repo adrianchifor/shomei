@@ -1,11 +1,21 @@
-[package]
-name = "shomei"
+[workspace]
+resolver = "3"
+members = ["crates/shomei-core", "crates/shomei-client", "crates/shomei-cli", "crates/shomei-server"]
+
+[workspace.package]
+# The release workflow replaces this version, and the one on shomei-core
+# below, with the release tag before it publishes to crates.io.
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/adrianchifor/shomei"
 publish = false
 
-[dependencies]
+[workspace.dependencies]
+shomei-core = { path = "crates/shomei-core", version = "=0.1.0" }
+shomei-client = { path = "crates/shomei-client", version = "=0.1.0" }
+
 anyhow = "=1.0.105"
 authenticator = { version = "=0.5.0", default-features = false, features = ["crypto_rust"] }
 aws-lc-rs = "=1.19.0"
@@ -28,12 +38,12 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_bytes = "=0.11.19"
 serde_cbor_2 = "=0.13.0"
 serde_json = "=1.0.154"
-subtle = "=2.6.1"
 tempfile = "=3.27.0"
 time = { version = "=0.3.55", features = ["formatting"] }
 tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
 toml = "=1.2.3"
+tower = { version = "=0.5.3", features = ["util"] }
 url = { version = "=2.5.9", features = ["serde"] }
 uuid = { version = "=1.29.3", features = ["v4", "serde"] }
 webauthn-authenticator-rs = { version = "=0.6.2", default-features = false, features = ["ctap2-management", "usb"] }
@@ -42,9 +52,6 @@ webauthn-rs-proto = "=0.6.2"
 webpki-roots = "=1.0.12"
 x509-parser = { version = "=0.18.1", features = ["verify"] }
 zeroize = "=1.9.2"
-
-[dev-dependencies]
-tower = { version = "=0.5.3", features = ["util"] }
 
 [profile.release]
 codegen-units = 1
