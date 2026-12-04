@@ -8,6 +8,13 @@ Shomei ships as two binaries. `shomei-server` is the gateway. `shomei` is the CL
 
 1. Run the gateway from `ghcr.io/adrianchifor/shomei:latest` on Linux amd64 or arm64. Set `SHOMEI_IMAGE` to pin a release tag or digest. The image starts `shomei-server` and also carries the `shomei` CLI. [GitHub Packages](https://github.com/adrianchifor/shomei/pkgs/container/shomei)
 
+   Each release attests the image's build provenance. With the GitHub CLI signed in, check that this repository's release workflow built the image you are about to run.
+
+   ```sh
+   gh attestation verify oci://ghcr.io/adrianchifor/shomei:latest --repo adrianchifor/shomei \
+     --signer-workflow adrianchifor/shomei/.github/workflows/release.yml
+   ```
+
    For a native gateway, install `shomei-server` to `~/.local/bin`.
 
    ```sh
