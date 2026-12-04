@@ -88,6 +88,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     outputs:
       digest: ${{ steps.publish.outputs.digest }}
     steps:
@@ -147,6 +149,20 @@ jobs:
           sbom: false
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
+      - name: Name the image for attestation
+        id: image
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: echo "name=ghcr.io/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      # Signs the digest of the multi-platform index, which is what a tag or
+      # digest pull resolves, and stores the attestation next to the image.
+      # BuildKit's own provenance stays off so the image has one attestation,
+      # from the same signer as the release binaries.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
