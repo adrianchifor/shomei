@@ -107,6 +107,8 @@ pub enum Grant {
         next: String,
     },
     BrowserApproval(crate::http::approval::Intent),
+    /// A sign-in that a command line collects, by the code of its link.
+    Remote(String),
     Tcp(crate::tls::ClientKey),
     Forward {
         key: crate::tls::ClientKey,

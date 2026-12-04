@@ -181,6 +181,21 @@ upstream = "http://dashboard:3000"
 
 Enroll once at `origin`. Browser sign-in for other app hosts opens that origin and returns with a session for the app. A page served from `origin` can therefore ask for a sign-in to any app host, and the key prompt looks the same. When apps do not fully trust each other, give `origin` a hostname of its own with no upstream. Shomei refuses service worker scripts on `origin`, because a worker there would control the sign-in page for every app. An app that needs one must be served from its own hostname. For a named reverse API, use `shomei sign https://deploy.example.com/api/deploy` and send the assertion in `Authorization`. A named TCP route uses `shomei connect host:port` or `shomei ssh user@host` and issues a certificate bound to that route.
 
+## Approve from another device
+
+A command line sometimes runs where the YubiKey is not: on a server, in a remote shell, on a machine across the room. `shomei login --remote` signs in there with a key that is somewhere else, such as an NFC key at a phone.
+
+```sh
+shomei login --remote --proxy https://gateway.example.com:8443
+# Open this link on a device with your YubiKey, within 5 minutes:
+#   https://gateway.example.com:8443/_shomei/approve/0Kx8t7Oj…
+# Approve only if the page shows the code A3BK-EDSH.
+```
+
+Open the link on a device that has an enrolled key and can reach the gateway. The page shows the site, the address the request came from and the code. Check the code against the one the command line printed, then approve with the key. The command line prints the session cookie for the site, to send in a `Cookie` header until `session_ttl_seconds` expires. Add a site's URL to sign in to another host behind the gateway.
+
+The command line that asked holds a secret the link does not carry, so only it can collect the session. The link works once and for five minutes. Whoever approves it signs that command line in as themselves, so approve a link only when you started it, and check the code: a link someone sends you is theirs. This works for a site that asks for a sign-in. A site with `protected_paths` approves each request, and has no session to hand over.
+
 ## Forward to a fleet
 
 Set `forwarding = true` and define `[scopes.fleet]` with permitted CIDRs and ports. Add `dns_suffixes` to require matching DNS names in those ranges. Shomei resolves destinations on the gateway and connects only to matching addresses. Every enrolled YubiKey can approve any configured scope. [Example configuration](shomei.example.toml)

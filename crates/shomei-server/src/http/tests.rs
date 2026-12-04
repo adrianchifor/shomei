@@ -2210,6 +2210,168 @@ async fn user_headers_follow_their_file_without_a_restart() {
     assert_eq!(as_alice().await, "alice@example.test|-");
 }
 
+/// A request as the gateway's own page sends it from a browser.
+fn from_gateway_page(mut request: Request) -> Request {
+    let headers = request.headers_mut();
+    headers.insert(ORIGIN, HeaderValue::from_static("https://localhost:8443"));
+    headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+    request
+}
+
+#[tokio::test]
+async fn a_sign_in_approved_on_another_device_goes_to_the_command_line_that_asked() {
+    let (state, router, signer, identities, _dir) = identity_gateway("").await;
+    name_key(&state, &identities, Some("alice@example.test"));
+    let start = "/_shomei/api/auth/remote/start";
+    let finish = "/_shomei/api/auth/remote/finish";
+    let status = async |request: Request| send(&router, request).await.status();
+
+    // Only a command line opens a link, and only for a site with a sign-in.
+    assert_eq!(
+        status(from_gateway_page(post_json(start, json!({})))).await,
+        StatusCode::FORBIDDEN
+    );
+    let elsewhere = json!({ "site": "https://other.example.test/" });
+    assert_eq!(
+        status(post_json(start, elsewhere)).await,
+        StatusCode::BAD_REQUEST
+    );
+
+    let opened = json_body(send(&router, post_json(start, json!({}))).await).await;
+    let code = opened["approval"].as_str().unwrap();
+    let secret = opened["secret"].as_str().unwrap();
+    assert_eq!(
+        opened["url"],
+        format!("https://localhost:8443/_shomei/approve/{code}")
+    );
+    assert_eq!(code.len(), 43);
+    assert_eq!(opened["check"].as_str().unwrap().len(), 9);
+    let collect = |secret: &str| post_json(finish, json!({ "approval": code, "secret": secret }));
+
+    let page = send(
+        &router,
+        request(&format!("/_shomei/approve/{code}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let details = from_gateway_page(post_json(
+        "/_shomei/api/auth/remote/check",
+        json!({ "approval": code }),
+    ));
+    assert_eq!(
+        json_body(send(&router, details).await).await,
+        json!({
+            "site": "https://localhost:8443",
+            "requested_from": "127.0.0.1",
+            "check": opened["check"],
+            "approved": false,
+        })
+    );
+
+    // Nothing is handed over before the approval, or without the secret.
+    assert_eq!(
+        json_body(send(&router, collect(secret)).await).await,
+        json!({ "pending": true })
+    );
+    assert_eq!(status(collect("guess")).await, StatusCode::NOT_FOUND);
+
+    // The approval happens on the gateway's page, with the key.
+    let challenge = json!({ "remote_approval": code });
+    assert_eq!(
+        status(post_json("/_shomei/api/auth/start", challenge.clone())).await,
+        StatusCode::FORBIDDEN
+    );
+    let started = send(
+        &router,
+        from_gateway_page(post_json("/_shomei/api/auth/start", challenge.clone())),
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let signed = signed_answer(&signer, &json_body(started).await, 1);
+    let approved = send(
+        &router,
+        from_gateway_page(post_json("/_shomei/api/auth/finish", signed)),
+    )
+    .await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    assert!(!approved.headers().contains_key(SET_COOKIE));
+    assert_eq!(json_body(approved).await, json!({ "approved": true }));
+
+    // A link is approved once, and its session is not for a browser.
+    assert_eq!(
+        status(from_gateway_page(post_json(
+            "/_shomei/api/auth/start",
+            challenge
+        )))
+        .await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        status(from_gateway_page(collect(secret))).await,
+        StatusCode::FORBIDDEN
+    );
+
+    let session = json_body(send(&router, collect(secret)).await).await;
+    assert_eq!(session["site"], "https://localhost:8443");
+    let cookie = session["cookie"].as_str().unwrap();
+    assert!(cookie.starts_with("__Host-shomei="));
+    assert_eq!(status(collect(secret)).await, StatusCode::NOT_FOUND);
+
+    // The session is the approver's, as if they had signed in here.
+    let signed_in = spoofed("/").header(COOKIE, cookie);
+    let signed_in = send(&router, signed_in.body(Body::empty()).unwrap()).await;
+    assert_eq!(seen(signed_in).await, "alice@example.test|admin,user");
+}
+
+#[tokio::test]
+async fn a_remote_approval_ends_with_the_key_and_has_no_place_on_a_site_of_single_approvals() {
+    let (state, router, signer, identities, _dir) = identity_gateway("").await;
+    name_key(&state, &identities, Some("alice@example.test"));
+    let opened = json_body(
+        send(
+            &router,
+            post_json("/_shomei/api/auth/remote/start", json!({})),
+        )
+        .await,
+    )
+    .await;
+    let challenge = json!({ "remote_approval": opened["approval"] });
+    let started = send(
+        &router,
+        from_gateway_page(post_json("/_shomei/api/auth/start", challenge)),
+    )
+    .await;
+    let signed = signed_answer(&signer, &json_body(started).await, 1);
+    let approved = send(
+        &router,
+        from_gateway_page(post_json("/_shomei/api/auth/finish", signed)),
+    )
+    .await;
+    assert_eq!(approved.status(), StatusCode::OK);
+
+    // The key changes hands before the session is collected.
+    name_key(&state, &identities, Some("bob@example.test"));
+    let collect = post_json(
+        "/_shomei/api/auth/remote/finish",
+        json!({ "approval": opened["approval"], "secret": opened["secret"] }),
+    );
+    assert_eq!(
+        send(&router, collect).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let site = r#"protected_paths = ["/deploy"]"#;
+    let (_state, router, _signer, _identities, _dir) = identity_gateway(site).await;
+    let refused = send(
+        &router,
+        post_json("/_shomei/api/auth/remote/start", json!({})),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+}
+
 #[test]
 fn user_headers_cannot_take_over_headers_the_gateway_owns() {
     let load = |settings: &str| {

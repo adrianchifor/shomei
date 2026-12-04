@@ -45,6 +45,8 @@ enum Command {
     Clear(IdentityFile),
     /// Approve HTTP access and print an assertion or forward session.
     Sign(SignArgs),
+    /// Sign in to a site with a YubiKey on another device, and print the session.
+    Login(LoginArgs),
     /// Export a reusable, short-lived mTLS credential for TCP forwarding.
     Mtls(MtlsArgs),
     /// Open a local TCP bridge through the forward proxy.
@@ -119,6 +121,17 @@ struct SignArgs {
     /// destination's exact path and query.
     #[arg(short = 'X', long, requires = "destination", conflicts_with_all = ["scope", "session"])]
     method: Option<String>,
+    #[command(flatten)]
+    access: Access,
+}
+
+#[derive(Args)]
+struct LoginArgs {
+    /// HTTPS URL of a site behind the gateway. Defaults to the gateway's own site.
+    site: Option<Url>,
+    /// Approve on another device: print a link to open where the YubiKey is.
+    #[arg(long, required = true)]
+    remote: bool,
     #[command(flatten)]
     access: Access,
 }
@@ -264,6 +277,7 @@ async fn main() -> Result<()> {
             clear_identity(&args.resolve()?, io::stdin().lock(), io::stderr().lock())
         }
         Command::Sign(args) => sign(args).await,
+        Command::Login(args) => login(args).await,
         Command::Mtls(args) => export(args).await,
         Command::Connect(args) => connect(args).await,
         Command::Ssh(args) => run_ssh(args).await,
@@ -352,6 +366,22 @@ async fn sign(args: SignArgs) -> Result<()> {
         None => HttpAccess::Destination { url, scope },
     };
     println!("{}", client.sign_http(access).await?.token()?);
+    Ok(())
+}
+
+async fn login(args: LoginArgs) -> Result<()> {
+    let client = args.access.client()?;
+    let approval = client.remote_approval(args.site.as_ref()).await?;
+    eprintln!(
+        "Open this link on a device with your YubiKey, within {} minutes:\n\n  {}\n\n\
+         Approve only if the page shows the code {}.",
+        approval.expires_in / 60,
+        approval.url,
+        approval.check
+    );
+    let session = client.remote_session(&approval).await?;
+    eprintln!("Signed in to {}.", session.site);
+    println!("{}", session.cookie);
     Ok(())
 }
 

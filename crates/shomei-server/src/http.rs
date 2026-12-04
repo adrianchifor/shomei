@@ -1,4 +1,5 @@
 pub(crate) mod approval;
+mod remote;
 pub(crate) mod stall;
 
 use std::{
@@ -74,6 +75,7 @@ pub struct App {
     tickets: Mutex<HashMap<Uuid, LoginTicket>>,
     ui: Ui,
     approvals: approval::Approvals,
+    remotes: remote::Remotes,
     ticket_limit: usize,
     forward: Option<ForwardAccess>,
     tailscale: Option<TailscaleSsh>,
@@ -272,6 +274,10 @@ fn state_with_auth(
         tickets: Mutex::new(HashMap::new()),
         ui: Ui::new(&config.ui)?,
         approvals: approval::Approvals::new(config.limits.pending_challenges),
+        remotes: remote::Remotes::new(
+            config.limits.pending_challenges,
+            config.limits.pending_per_ip,
+        ),
         ticket_limit: config.limits.pending_challenges,
         forward: forward
             .map(|gateway| -> Result<_> {
@@ -349,6 +355,11 @@ fn routes(state: Arc<App>) -> Router {
         .route("/api/auth/start", post(login_start))
         .route(approval::CHECK_PATH, post(approval::check))
         .route("/api/auth/finish", post(login_finish))
+        .route("/api/auth/remote/start", post(remote::start))
+        .route("/api/auth/remote/check", post(remote::check))
+        .route("/api/auth/remote/finish", post(remote::finish))
+        .route("/approve/{code}", get(remote::page))
+        .route("/approve.js", get(remote::script))
         .route("/api/auth/tailscale/start", post(tailscale_start))
         .route("/api/auth/tailscale/finish", post(tailscale_finish))
         .route("/complete", get(complete_login))
@@ -846,7 +857,13 @@ struct LoginStart {
     tcp_destination: Option<String>,
     browser_login: Option<BrowserQuery>,
     browser_approval: Option<approval::Start>,
+    remote_approval: Option<String>,
 }
+
+const REMOTE_ORIGIN: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "a sign-in is approved on the gateway's own page",
+);
 
 const CLI_ONLY: ApiError = ApiError(
     StatusCode::FORBIDDEN,
@@ -875,6 +892,7 @@ async fn login_start(
         let destinations = [
             body.browser_login.is_some(),
             body.browser_approval.is_some(),
+            body.remote_approval.is_some(),
             body.http_destination.is_some(),
             body.tcp_destination.is_some(),
             body.tcp_target.is_some(),
@@ -886,6 +904,7 @@ async fn login_start(
             || (body.client_csr_pem.is_some()
                 && (body.browser_login.is_some()
                     || body.browser_approval.is_some()
+                    || body.remote_approval.is_some()
                     || body.http_destination.is_some()))
             || (body.tcp_destination.is_some() && body.client_csr_pem.is_none())
         {
@@ -903,6 +922,19 @@ async fn login_start(
                 || body.tcp_target.is_some())
         {
             return Err(CLI_ONLY);
+        }
+        if let Some(code) = body.remote_approval.take() {
+            // The person approving reads the request on the gateway's own page.
+            if !approval::same_origin_browser(&headers, &app.canonical, true) {
+                return Err(REMOTE_ORIGIN);
+            }
+            if !app.remotes.awaiting(&code)? {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "this approval link has expired or was already used",
+                ));
+            }
+            return Ok(Json(app.auth.start_login(Grant::Remote(code), peer)?));
         }
         if let Some(browser) = body.browser_approval.take() {
             if !approval::same_origin_browser(&headers, &app.canonical, true) {
@@ -1155,6 +1187,13 @@ async fn login_finish(
                     ));
                 }
                 app.approvals.issue(intent, generation, user)
+            }
+            Grant::Remote(code) => {
+                if !approval::same_origin_browser(&headers, &app.canonical, true) {
+                    return Err(REMOTE_ORIGIN);
+                }
+                app.remotes.approve(&code, generation, user)?;
+                Ok(Json(serde_json::json!({ "approved": true })).into_response())
             }
             Grant::BrowserLogin { host, next } => {
                 let key = Uuid::new_v4();
