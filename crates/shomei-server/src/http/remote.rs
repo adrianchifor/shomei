@@ -35,7 +35,7 @@ const UNKNOWN: ApiError = ApiError(
 struct Pending {
     secret: String,
     grant: Grant,
-    /// The key of the command line that asked. No other key can approve.
+    /// The key of the command line that asked. Only its holder can approve.
     key: CredentialID,
     peer: IpAddr,
     check: String,

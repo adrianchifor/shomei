@@ -345,21 +345,27 @@ impl Auth {
             .is_ok_and(|devices| devices.contains_key(key))
     }
 
-    /// Starts a challenge that `only` one enrolled key can answer.
+    /// Starts a challenge that only the `holder` of a key can answer: with
+    /// that key, or with another key that names the same user.
     pub fn start_login_with(
         &self,
         grant: Grant,
         peer: IpAddr,
-        only: Option<&CredentialID>,
+        holder: Option<&CredentialID>,
     ) -> Result<Challenge<RequestChallengeResponse>, ApiError> {
         let (options, authentication, generation) = {
             let table = self
                 .devices
                 .read()
                 .map_err(|_| ApiError::internal("identity table poisoned"))?;
+            let user = holder.and_then(|key| table.get(key)?.user.as_ref());
             let devices: HashMap<&CredentialID, &Arc<Device>> = table
                 .iter()
-                .filter(|(id, _)| only.is_none_or(|only| only == *id))
+                .filter(|(id, device)| {
+                    holder.is_none_or(|key| {
+                        key == *id || (user.is_some() && device.user.as_ref() == user)
+                    })
+                })
                 .collect();
             if devices.is_empty() {
                 return Err(NOT_ALLOWED);

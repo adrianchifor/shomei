@@ -333,7 +333,7 @@ let token = client.remote_assertion(&approval).await?;
 // Send as `Authorization: Shomei <token>`, once.
 ```
 
-The gateway accepts the approval from that one key and no other. A `Prompt` is still required to build the `Client`, and is not called. Reverse HTTP only: a forward scope or a TCP certificate needs the key on the machine. [How it works](README.md#approve-from-another-device)
+The gateway accepts the approval from that key, or from another key that the allowlist lists under the same user, and from no one else's. A `Prompt` is still required to build the `Client`, and is not called. Reverse HTTP only: a forward scope or a TCP certificate needs the key on the machine. [How it works](README.md#approve-from-another-device)
 
 ### Open TCP tunnels
 
