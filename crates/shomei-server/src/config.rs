@@ -26,6 +26,8 @@ pub struct Config {
     pub identities_file: PathBuf,
     #[serde(default)]
     pub allow_yubikey_4: bool,
+    #[serde(default)]
+    pub allow_older_yubikey_5: bool,
     pub http_upstream: Option<Url>,
     #[serde(default)]
     pub forwarding: bool,

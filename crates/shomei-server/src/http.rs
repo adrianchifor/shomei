@@ -132,6 +132,7 @@ fn state(config: Config, forward: Option<Arc<crate::forward::Gateway>>) -> Resul
         &config.identities_file,
         &config.limits,
         config.allow_yubikey_4,
+        config.allow_older_yubikey_5,
     )?;
     state_with_auth(config, auth, forward)
 }

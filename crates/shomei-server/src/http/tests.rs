@@ -43,6 +43,7 @@ async fn http_forward_requires_signed_approvals_or_scoped_sessions() {
         state_dir: dir.path().into(),
         identities_file: identities_file.clone(),
         allow_yubikey_4: false,
+        allow_older_yubikey_5: false,
         http_upstream: None,
         forwarding: true,
         http_forwarding: true,
@@ -326,6 +327,7 @@ async fn selective_paths_require_fresh_approval_and_other_paths_are_public() {
         state_dir: dir.path().into(),
         identities_file: dir.path().join("identities.json"),
         allow_yubikey_4: false,
+        allow_older_yubikey_5: false,
         http_upstream: Some(
             format!("http://{}", upstream.local_addr().unwrap())
                 .parse()
@@ -1235,6 +1237,7 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
         state_dir: dir.path().into(),
         identities_file: dir.path().join("identities.json"),
         allow_yubikey_4: false,
+        allow_older_yubikey_5: false,
         http_upstream: None,
         forwarding: false,
         http_forwarding: true,
@@ -1452,6 +1455,7 @@ async fn tailscale_approval_rejects_the_gateway_and_bounds_api_calls() {
         state_dir: dir.path().into(),
         identities_file: dir.path().join("identities.json"),
         allow_yubikey_4: false,
+        allow_older_yubikey_5: false,
         http_upstream: None,
         forwarding: true,
         http_forwarding: true,
@@ -1588,6 +1592,7 @@ async fn approves_one_request(u2f: bool) {
         state_dir: dir.path().into(),
         identities_file: identities_file.clone(),
         allow_yubikey_4: u2f,
+        allow_older_yubikey_5: false,
         http_upstream: Some(
             format!("http://{}", upstream.local_addr().unwrap())
                 .parse()

@@ -63,6 +63,7 @@ async fn http_load(identity: &Identity, roots: RootCertStore, dir: &std::path::P
         state_dir: dir.into(),
         identities_file,
         allow_yubikey_4: false,
+        allow_older_yubikey_5: false,
         http_upstream: Some(upstream_name.parse().unwrap()),
         forwarding: false,
         http_forwarding: true,

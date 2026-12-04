@@ -14,6 +14,9 @@ state_dir = "/var/lib/shomei"
 identities_file = "/etc/shomei/identities"
 # Accept YubiKey 4 keys, which need a touch but no PIN. Only allowed with a localhost origin.
 allow_yubikey_4 = false
+# Accept YubiKey 5 keys with firmware 5.7.0 to 5.7.3 as well. Yubico attests them with its
+# older root, not the issuers it has used since 5.7.4. Firmware before 5.7 is never accepted.
+allow_older_yubikey_5 = false
 
 # Reverse HTTP. Requests for the origin go to this upstream after sign-in.
 # host.docker.internal reaches a service on the Docker host. On Linux it is the Docker bridge

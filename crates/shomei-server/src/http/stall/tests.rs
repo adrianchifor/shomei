@@ -115,6 +115,7 @@ async fn gateway(upstream: Router, limits: Limits) -> Gateway {
         state_dir: dir.path().into(),
         identities_file: dir.path().join("identities"),
         allow_yubikey_4: false,
+        allow_older_yubikey_5: false,
         http_upstream: Some(origin.parse().unwrap()),
         forwarding: false,
         http_forwarding: true,
