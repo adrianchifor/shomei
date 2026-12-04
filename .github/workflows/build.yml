@@ -97,4 +97,9 @@ jobs:
       - name: Package and verify the SDK
         run: |
           rm Cargo.lock
+          # The crates keep one placeholder version here, so Cargo takes the
+          # restored cache's copies of them, unpacked and compiled from an
+          # earlier commit, for the ones it has just packaged.
+          rm -rf ~/.cargo/registry/src/*/shomei-core-* ~/.cargo/registry/src/*/shomei-client-* \
+            target/debug/build/shomei-core target/debug/build/shomei-client
           cargo "+$RUST_TOOLCHAIN" publish --dry-run --allow-dirty -p shomei-core -p shomei-client
