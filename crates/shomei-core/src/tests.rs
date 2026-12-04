@@ -9,8 +9,12 @@ fn requires_genuine_attestation_and_binds_the_identity_to_account_and_origin() {
     let fixture = Fixture::new();
     let origin = Url::parse(ORIGIN).unwrap();
     let key = p256();
-    let (options, setup) =
-        IdentitySetup::prepare(&origin, "operator", YubikeyPolicy::new(false).unwrap()).unwrap();
+    let (options, setup) = IdentitySetup::prepare(
+        &origin,
+        "operator",
+        YubikeyPolicy::new(false, false).unwrap(),
+    )
+    .unwrap();
     let untrusted = fixture.registration(&origin, &options, &key);
     assert!(setup.finish(untrusted).is_err());
 
@@ -63,5 +67,71 @@ fn requires_genuine_attestation_and_binds_the_identity_to_account_and_origin() {
         modified
             .verify_for(&alternate, &alternate_webauthn, &policy)
             .is_err()
+    );
+}
+
+#[test]
+fn older_yubikey_5_keys_enroll_only_where_the_policy_allows_them() {
+    let fixture = Fixture::new();
+    let origin = Url::parse(ORIGIN).unwrap();
+    let key = p256();
+    let older = Uuid::parse_str(YUBIKEY_5_7_MODELS[0]).unwrap();
+    let enroll = |policy: YubikeyPolicy, model: Uuid| {
+        let (options, setup) = IdentitySetup::prepare(&origin, "operator", policy).unwrap();
+        let attestation = Some((&fixture.older_leaf, &fixture.older_key));
+        setup.finish(registration(
+            &origin,
+            &options,
+            &key,
+            model,
+            attestation,
+            false,
+        ))
+    };
+
+    let record = enroll(fixture.older_policy(older), older).unwrap();
+    let webauthn = build_webauthn(&origin).unwrap();
+    record
+        .verify_for(&origin, &webauthn, &fixture.older_policy(older))
+        .unwrap();
+    assert!(!record.needs_older_yubikey_5());
+
+    assert!(enroll(fixture.older_policy(older), fixture.model).is_err());
+    assert!(
+        record
+            .verify_for(&origin, &webauthn, &fixture.older_policy(fixture.model))
+            .is_err()
+    );
+
+    let refused = |error: anyhow::Error| format!("{error:#}").contains("allow_older_yubikey_5");
+    assert!(enroll(fixture.refusing_policy(), older).is_err_and(refused));
+    assert!(
+        record
+            .verify_for(&origin, &webauthn, &fixture.refusing_policy())
+            .is_err_and(refused)
+    );
+}
+
+#[test]
+fn the_built_in_policy_trusts_the_older_root_only_when_asked() {
+    let default = YubikeyPolicy::new(false, false).unwrap();
+    assert!(default.refused_root.is_some());
+    assert!(
+        default
+            .paths
+            .iter()
+            .all(|path| !path.intermediates.is_empty())
+    );
+
+    let wider = YubikeyPolicy::new(false, true).unwrap();
+    assert!(wider.refused_root.is_none());
+    assert_eq!(wider.paths.len(), default.paths.len() + 1);
+    let older = wider.paths.last().unwrap();
+    assert!(older.intermediates.is_empty());
+    assert_eq!(older.issuer, older_root().unwrap());
+    assert!(
+        YUBIKEY_5_7_MODELS
+            .iter()
+            .all(|model| YUBIKEY_5_MODELS.contains(model))
     );
 }

@@ -110,10 +110,12 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 }
 
 /// Which authenticators may enroll: the Yubico attestation roots, the FIDO
-/// issuers under them and, when allowed, the YubiKey 4 U2F root.
+/// issuers under them and, when allowed, the older YubiKey 5 and YubiKey 4 root.
 pub struct YubikeyPolicy {
     pub(crate) roots: AttestationCaList,
     pub(crate) paths: Vec<AttestationPath>,
+    /// The older root while it is not allowed, to name the setting on refusal.
+    pub(crate) refused_root: Option<CertificateDer<'static>>,
     pub(crate) u2f: Option<U2fPolicy>,
 }
 
@@ -123,9 +125,9 @@ pub(crate) struct AttestationPath {
 }
 
 impl YubikeyPolicy {
-    /// The built-in Yubico policy for YubiKey 5 keys, and for YubiKey 4
-    /// U2F keys when `allow_yubikey_4` is set.
-    pub fn new(allow_yubikey_4: bool) -> Result<Self> {
+    /// The built-in Yubico policy for YubiKey 5 keys, with firmware 5.7.0 to
+    /// 5.7.3 and YubiKey 4 U2F keys when their flags are set.
+    pub fn new(allow_yubikey_4: bool, allow_older_yubikey_5: bool) -> Result<Self> {
         let pem = include_bytes!("../assets/yubico/root-1.pem");
         let root = CertificateDer::from_pem_slice(pem)?;
         let mut roots = AttestationCaListBuilder::new();
@@ -162,9 +164,32 @@ impl YubikeyPolicy {
             });
         }
         ensure!(!paths.is_empty(), "missing Yubico FIDO issuers");
+        // The older root also attests weaker keys, so it is trusted for the
+        // firmware 5.7 models alone.
+        let legacy = older_root()?;
+        let refused_root = if allow_older_yubikey_5 {
+            for id in YUBIKEY_5_7_MODELS {
+                roots
+                    .insert_device_der(
+                        legacy.as_ref(),
+                        Uuid::parse_str(id)?,
+                        "YubiKey 5".into(),
+                        Default::default(),
+                    )
+                    .map_err(|error| anyhow::anyhow!("invalid Yubico U2F root: {error:?}"))?;
+            }
+            paths.push(AttestationPath {
+                issuer: legacy,
+                intermediates: Vec::new(),
+            });
+            None
+        } else {
+            Some(legacy)
+        };
         Ok(Self {
             roots: roots.build(),
             paths,
+            refused_root,
             u2f: allow_yubikey_4.then(U2fPolicy::new).transpose()?,
         })
     }
@@ -194,9 +219,16 @@ impl YubikeyPolicy {
         let Some(Value::Bytes(leaf)) = chain.first() else {
             anyhow::bail!("missing attestation leaf")
         };
-        let path = self
-            .path_for(leaf)
-            .context("unrecognized Yubico FIDO issuer")?;
+        let Some(path) = self.path_for(leaf) else {
+            ensure!(
+                !self
+                    .refused_root
+                    .as_ref()
+                    .is_some_and(|root| issued_by(leaf, root.as_ref())),
+                "this YubiKey 5 has firmware older than 5.7.4, which needs allow_older_yubikey_5"
+            );
+            anyhow::bail!("unrecognized Yubico FIDO issuer");
+        };
         chain.truncate(1);
         chain.extend(
             path.intermediates
@@ -242,6 +274,38 @@ impl YubikeyPolicy {
     }
 }
 
+fn older_root() -> Result<CertificateDer<'static>> {
+    Ok(CertificateDer::from_pem_slice(include_bytes!(
+        "../assets/yubico/u2f-root.pem"
+    ))?)
+}
+
+/// Whether the older root signed the attestation directly, as it does for
+/// YubiKey 5 firmware before 5.7.4.
+pub(crate) fn attested_by_older_root(credential: &RegisterPublicKeyCredential) -> bool {
+    let leaf = || -> Option<Vec<u8>> {
+        let object: Value =
+            serde_cbor_2::from_slice(&credential.response.attestation_object).ok()?;
+        let Value::Map(fields) = object else {
+            return None;
+        };
+        let Value::Map(statement) = fields.get(&Value::Text("attStmt".into()))? else {
+            return None;
+        };
+        let Value::Array(chain) = statement.get(&Value::Text("x5c".into()))? else {
+            return None;
+        };
+        match chain.first()? {
+            Value::Bytes(leaf) => Some(leaf.clone()),
+            _ => None,
+        }
+    };
+    match (leaf(), older_root()) {
+        (Some(leaf), Ok(root)) => issued_by(&leaf, root.as_ref()),
+        _ => false,
+    }
+}
+
 fn issued_by(cert: &[u8], issuer: &[u8]) -> bool {
     let (Ok(([], cert)), Ok(([], issuer))) =
         (parse_x509_certificate(cert), parse_x509_certificate(issuer))
@@ -260,6 +324,22 @@ fn issued_by(cert: &[u8], issuer: &[u8]) -> bool {
         && cert.issuer() == issuer.subject()
         && cert.verify_signature(Some(issuer.public_key())).is_ok()
 }
+
+/// The firmware 5.7 models, by Yubico's table of hardware AAGUIDs. 5.7.0 fixed
+/// the side-channel extraction of ECDSA keys, so nothing older is accepted.
+pub(crate) const YUBIKEY_5_7_MODELS: &[&str] = &[
+    "19083c3d-8383-4b18-bc03-8f1c9ab2fd1b",
+    "20ac7a17-c814-4833-93fe-539f0d5e3389",
+    "24673149-6c86-42e7-98d9-433fb5b73296",
+    "3b24bf49-1d45-4484-a917-13175df0867b",
+    "4599062e-6926-4fe7-9566-9e8fb1aedaa0",
+    "662ef48a-95e2-4aaa-a6c1-5b9c40375824",
+    "a02167b9-ae71-4ac7-9a07-06432ebb6f1c",
+    "a25342c0-3cdc-4414-8e46-f4807fca511c",
+    "b90e7dc1-316e-4fee-a25a-56a666a670fe",
+    "d7781e5d-e353-46aa-afe2-3ca49f13332a",
+    "ff4dac45-ede8-4ec2-aced-cf66103f4335",
+];
 
 pub(crate) const YUBIKEY_5_MODELS: &[&str] = &[
     "03012cb7-4fb2-42e7-9e8d-a81f10e2a5e9",

@@ -24,12 +24,12 @@ pub struct IdentitySetup {
     policy: YubikeyPolicy,
 }
 
-/// Starts an enrollment for `origin` under the default policy.
+/// Starts an enrollment for `origin`. The gateway decides which keys it admits.
 pub fn prepare_identity(
     origin: &Url,
     u2f: bool,
 ) -> Result<(CreationChallengeResponse, IdentitySetup)> {
-    IdentitySetup::prepare(origin, ACCOUNT, YubikeyPolicy::new(u2f)?)
+    IdentitySetup::prepare(origin, ACCOUNT, YubikeyPolicy::new(u2f, true)?)
 }
 
 impl IdentitySetup {
@@ -80,10 +80,15 @@ impl IdentitySetup {
 }
 
 impl StaticIdentity {
-    /// Verifies the record against its own origin and the default policy.
+    /// Whether a gateway needs `allow_older_yubikey_5` to accept this key.
+    pub fn needs_older_yubikey_5(&self) -> bool {
+        crate::attested_by_older_root(&self.attestation)
+    }
+
+    /// Verifies the record against its own origin.
     pub fn verify(&self) -> Result<()> {
         let webauthn = build_webauthn(&self.origin)?;
-        let policy = YubikeyPolicy::new(u2f::is_u2f(&self.attestation)?)?;
+        let policy = YubikeyPolicy::new(u2f::is_u2f(&self.attestation)?, true)?;
         self.verify_for(&self.origin, &webauthn, &policy)?;
         Ok(())
     }

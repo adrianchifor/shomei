@@ -291,6 +291,12 @@ async fn init(args: InitArgs) -> Result<()> {
     };
     let enrolled = identity::enroll(&args.proxy, options, &prompt()).await?;
     identity::save(&path, &enrolled)?;
+    if enrolled.needs_older_yubikey_5() {
+        eprintln!(
+            "This YubiKey 5 has firmware older than 5.7.4. A gateway accepts it only \
+             with allow_older_yubikey_5 = true."
+        );
+    }
     eprintln!(
         "Saved public identity to {}. Run shomei get-id to export it.",
         path.display()

@@ -139,13 +139,14 @@ impl Auth {
         identities_file: &Path,
         limits: &Limits,
         allow_yubikey_4: bool,
+        allow_older_yubikey_5: bool,
     ) -> Result<Self> {
         Self::load(
             origin,
             state_dir,
             identities_file,
             limits,
-            YubikeyPolicy::new(allow_yubikey_4)?,
+            YubikeyPolicy::new(allow_yubikey_4, allow_older_yubikey_5)?,
         )
     }
 

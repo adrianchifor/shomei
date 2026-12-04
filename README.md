@@ -6,7 +6,7 @@ Shomei (署名, Japanese for “signature”) is a Rust authentication proxy for
 - **Forward proxy** uses YubiKey assertions or sessions for HTTP and HTTPS, and short-lived mTLS certificates for TCP and SSH.
 - **Tailscale SSH** can require YubiKey approval before a direct connection from the caller’s device.
 
-All enrolled keys authenticate as `shomei`. The default policy requires a supported YubiKey 5 Series key with firmware 5.7.4 or later, PIN, and touch.
+All enrolled keys authenticate as `shomei`. The default policy requires a supported YubiKey 5 Series key with firmware 5.7.4 or later, PIN, and touch. Set `allow_older_yubikey_5 = true` on the gateway to accept firmware 5.7.0 to 5.7.3 as well.
 
 TLS prefers hybrid post-quantum key exchange (X25519MLKEM768), and mTLS client certificates use ML-DSA-65. YubiKey signatures are ECDSA P-256, the strongest the hardware offers, so approvals are not post-quantum. [Post-quantum details](AGENTS.md#post-quantum-cryptography)
 
@@ -84,6 +84,7 @@ Save the example configuration as `local/config/shomei.toml`, set your origin an
 | `[scopes.NAME]` | Destination and port rules for forward HTTP, HTTPS, and TCP. |
 | `[tailscale_ssh]` | Approval for direct Tailscale SSH. [Setup](AGENTS.md#approve-direct-tailscale-ssh) |
 | `allow_yubikey_4` | Accept YubiKey 4 keys on a `localhost` origin. Defaults to `false`. |
+| `allow_older_yubikey_5` | Accept YubiKey 5 keys with firmware 5.7.0 to 5.7.3. Defaults to `false`. |
 | `[limits]` | Connection, request, and challenge limits. |
 
 ### Manage the allowlist

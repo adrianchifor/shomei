@@ -16,6 +16,8 @@ pub struct Fixture {
     pub intermediate: Certificate,
     pub leaf: Certificate,
     pub attestation_key: KeyPair,
+    pub older_leaf: Certificate,
+    pub older_key: KeyPair,
     pub model: Uuid,
 }
 
@@ -38,6 +40,10 @@ impl Fixture {
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
         let intermediate = params.signed_by(&issuer_key, &root_issuer).unwrap();
+        let older_key = p256();
+        let older_leaf = certificate("Fixture, older firmware")
+            .signed_by(&older_key, &root_issuer)
+            .unwrap();
         let issuer = Issuer::new(params, issuer_key);
         let attestation_key = p256();
         let leaf = certificate("Fixture")
@@ -49,6 +55,8 @@ impl Fixture {
             intermediate,
             leaf,
             attestation_key,
+            older_leaf,
+            older_key,
             model,
         }
     }
@@ -68,8 +76,37 @@ impl Fixture {
                 issuer: self.intermediate.der().clone(),
                 intermediates: vec![self.intermediate.der().clone()],
             }],
+            refused_root: None,
             u2f: None,
         }
+    }
+
+    /// A policy that accepts `model` keys the root attests directly.
+    pub fn older_policy(&self, model: Uuid) -> YubikeyPolicy {
+        let mut roots = AttestationCaListBuilder::new();
+        roots
+            .insert_device_der(
+                self.root.der(),
+                model,
+                "Older test key".into(),
+                Default::default(),
+            )
+            .unwrap();
+        YubikeyPolicy {
+            roots: roots.build(),
+            paths: vec![AttestationPath {
+                issuer: self.root.der().clone(),
+                intermediates: Vec::new(),
+            }],
+            refused_root: None,
+            u2f: None,
+        }
+    }
+
+    pub fn refusing_policy(&self) -> YubikeyPolicy {
+        let mut policy = self.policy();
+        policy.refused_root = Some(self.root.der().clone());
+        policy
     }
 
     pub fn registration(
