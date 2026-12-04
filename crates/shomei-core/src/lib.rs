@@ -37,6 +37,9 @@ pub const CHALLENGE_TTL: Duration = Duration::from_secs(120);
 pub const ACCOUNT: &str = "shomei";
 /// The largest allowlist the gateway reads, encoded or decoded.
 pub const MAX_IDENTITIES_BYTES: u64 = 64 * 1024 * 1024;
+/// Longest lifetime, in seconds, a gateway may give a session, an approval or
+/// a client certificate, and the longest a client accepts. Five days.
+pub const MAX_TTL_SECONDS: u64 = 5 * 24 * 60 * 60;
 const ES256: i64 = -7;
 
 /// An enrolled credential whose hardware attestation has been verified.

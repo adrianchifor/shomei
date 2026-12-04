@@ -165,7 +165,7 @@ impl Credentials {
             .expires_at
             .saturating_sub(shomei_core::unix_seconds()?);
         ensure!(
-            (1..=if self.metadata.direct { 86_400 } else { 3600 }).contains(&lifetime),
+            (1..=shomei_core::MAX_TTL_SECONDS).contains(&lifetime),
             "the forward proxy certificate is expired or has an invalid lifetime"
         );
         Ok((host, port, Duration::from_secs(lifetime)))
