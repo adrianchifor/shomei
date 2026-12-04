@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 const TITLE: &str = "Shomei auth proxy";
 const AUTH_HTML: &str = include_str!("../../../assets/auth.html");
+const APPROVE_HTML: &str = include_str!("../../../assets/approve.html");
 const AUTH_CSS: &str = include_str!("../../../assets/auth.css");
 const APPROVAL_CSS: &str = include_str!("../../../assets/approval.css");
 const MAX_LOGO_BYTES: u64 = 1024 * 1024;
@@ -87,6 +88,7 @@ pub struct Ui {
     /// Changes when any asset does, so that browsers revalidate their copies.
     pub tag: HeaderValue,
     pub auth_html: String,
+    pub approve_html: String,
     pub auth_css: Bytes,
     pub approval_css: Bytes,
     pub logo: Bytes,
@@ -96,6 +98,7 @@ impl Ui {
     pub fn new(config: &UiConfig) -> Result<Self> {
         config.validate()?;
         let mut auth_html = AUTH_HTML.to_owned();
+        let mut approve_html = APPROVE_HTML.to_owned();
         let mut auth_css = AUTH_CSS.to_owned();
         let mut approval_css = APPROVAL_CSS.to_owned();
         if let Some(title) = &config.title {
@@ -105,7 +108,9 @@ impl Ui {
             let background = Color::parse(background)?;
             // The text colors follow the background, so both stay readable.
             let (page, dialog) = if background.is_light() {
-                auth_html = auth_html.replace("content=\"dark\"", "content=\"light\"");
+                for page in [&mut auth_html, &mut approve_html] {
+                    *page = page.replace("content=\"dark\"", "content=\"light\"");
+                }
                 (
                     format!(
                         "--background:{background};--glow:{};--text:#1d1c1b;--muted:#4d4947;\
@@ -158,6 +163,7 @@ impl Ui {
             include_bytes!("../../../assets/auth.js").as_slice(),
             include_bytes!("../../../assets/webauthn.js"),
             include_bytes!("../../../assets/approval.js"),
+            include_bytes!("../../../assets/approve.js"),
             include_bytes!("../../../assets/approval.html"),
             include_bytes!("../../../assets/geist.woff2"),
             approval_css.as_bytes(),
@@ -174,6 +180,7 @@ impl Ui {
         Ok(Self {
             tag: HeaderValue::from_str(&tag)?,
             auth_html,
+            approve_html,
             auth_css: auth_css.into(),
             approval_css: approval_css.into(),
             logo,
@@ -242,6 +249,8 @@ mod tests {
             css(&light).contains("--text:#1d1c1b;") && css(&light).contains("color-scheme:light")
         );
         assert!(light.auth_html.contains("content=\"light\""));
+        assert!(light.approve_html.contains("content=\"light\""));
+        assert!(dark.approve_html.contains("content=\"dark\""));
         let dialog = String::from_utf8(light.approval_css.to_vec()).unwrap();
         assert!(dialog.contains("--shomei-text:#1d1c1b;") && dialog.contains("color-scheme:light"));
         assert_ne!(dark.tag, light.tag);

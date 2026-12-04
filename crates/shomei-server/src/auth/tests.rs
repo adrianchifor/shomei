@@ -230,6 +230,30 @@ fn reloads_identities_and_consumes_single_use_challenges() {
         Ok((Grant::Http, 0, None))
     ));
 
+    let hers = CredentialID::from(shomei_core::testing::hash(alice.der_bytes()).to_vec());
+    assert!(auth.holder(&hers).is_some());
+    let challenge = auth
+        .start_login_with(Grant::Http, peer, Some(&hers))
+        .unwrap();
+    assert_eq!(challenge.options.public_key.allow_credentials.len(), 1);
+    assert!(
+        auth.finish_login(assertion(&challenge, &operator, 0x05, 9))
+            .is_err()
+    );
+    let challenge = auth
+        .start_login_with(Grant::Http, peer, Some(&hers))
+        .unwrap();
+    assert!(matches!(
+        auth.finish_login(assertion(&challenge, &alice, 0x05, 2)),
+        Ok((Grant::Http, 0, None))
+    ));
+    let nobody = CredentialID::from(vec![0; 32]);
+    assert!(auth.holder(&nobody).is_none());
+    assert!(
+        auth.start_login_with(Grant::Http, peer, Some(&nobody))
+            .is_err()
+    );
+
     let challenge = auth.start_login(Grant::Http, peer).unwrap();
     let mut unsigned = serde_json::to_value(&alice_record).unwrap();
     unsigned["attested_label"] = json!("renamed");
@@ -297,6 +321,62 @@ fn reloads_identities_and_consumes_single_use_challenges() {
 }
 
 #[test]
+fn a_challenge_for_a_key_s_holder_takes_any_key_of_that_user() {
+    let fixture = Fixture::new();
+    let dir = tempfile::tempdir().unwrap();
+    let allowlist = dir.path().join("identities");
+    let origin = Url::parse(ORIGIN).unwrap();
+    let peer = "127.0.0.1".parse().unwrap();
+    let keys = [p256(), p256(), p256(), p256()];
+    let [desk, phone, other, unnamed] = &keys;
+    let entries: Vec<String> = keys
+        .iter()
+        .zip(["sam::", "sam::", "kim::", ""])
+        .map(|(key, user)| {
+            let record = fixture.provision(&origin, ACCOUNT, key);
+            format!("{user}{}", encode_identity(&record).unwrap())
+        })
+        .collect();
+    fs::write(&allowlist, entries.join("\n")).unwrap();
+    let auth = Auth::load(
+        &origin,
+        dir.path(),
+        &allowlist,
+        &Limits::default(),
+        fixture.policy(),
+    )
+    .unwrap();
+    let id =
+        |key: &KeyPair| CredentialID::from(shomei_core::testing::hash(key.der_bytes()).to_vec());
+    let answers = |holder: &KeyPair, with: &KeyPair, counter: u32| {
+        let challenge = auth
+            .start_login_with(Grant::Http, peer, Some(&id(holder)))
+            .unwrap();
+        auth.finish_login(assertion(&challenge, with, 0x05, counter))
+            .is_ok()
+    };
+    let allowed = |holder: &KeyPair| {
+        let challenge = auth
+            .start_login_with(Grant::Http, peer, Some(&id(holder)))
+            .unwrap();
+        challenge.options.public_key.allow_credentials.len()
+    };
+
+    assert_eq!(auth.holder(&id(desk)), auth.holder(&id(phone)));
+    assert_ne!(auth.holder(&id(desk)), auth.holder(&id(other)));
+    assert_ne!(auth.holder(&id(unnamed)), auth.holder(&id(other)));
+    assert_eq!(allowed(desk), 2);
+    assert!(answers(desk, phone, 1));
+    assert!(answers(phone, desk, 1));
+    assert!(!answers(desk, other, 1));
+    assert!(!answers(desk, unnamed, 1));
+    // A key that names no one stands alone, even beside other unnamed keys.
+    assert_eq!(allowed(unnamed), 1);
+    assert!(answers(unnamed, unnamed, 1));
+    assert!(!answers(unnamed, desk, 2));
+}
+
+#[test]
 fn a_full_challenge_store_evicts_from_the_peer_holding_the_most() {
     let limits = Limits {
         pending_challenges: 4,
@@ -357,6 +437,10 @@ pub(crate) struct TestSigner {
 }
 
 impl TestSigner {
+    pub(crate) fn credential(&self) -> String {
+        B64.encode(shomei_core::testing::hash(self.key.der_bytes()))
+    }
+
     pub(crate) fn sign(&self, challenge: &[u8], counter: u32) -> PublicKeyCredential {
         assertion_at(&self.origin, challenge, &self.key, self.flags, counter)
     }

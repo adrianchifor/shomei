@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Approve with YubiKey</title>
+  <link rel="icon" href="/_shomei/seal.png" type="image/png">
+  <link rel="stylesheet" href="/_shomei/auth.css">
+  <script type="module" src="/_shomei/approve.js"></script>
+</head>
+<body>
+  <main>
+    <img class="seal" src="/_shomei/seal.png" alt="" width="90" height="90">
+    <h1>Approve with YubiKey</h1>
+    <dl id="request" hidden>
+      <dt>Site</dt><dd id="site"></dd>
+      <dt>Approves</dt><dd id="approves"></dd>
+      <dt>Requested from</dt><dd id="from"></dd>
+      <dt>Code</dt><dd id="check"></dd>
+    </dl>
+    <p id="status" role="status">Loading…</p>
+    <noscript>Enable JavaScript to use your YubiKey.</noscript>
+    <button type="button" id="approve" hidden>Approve with YubiKey</button>
+  </main>
+</body>
+</html>

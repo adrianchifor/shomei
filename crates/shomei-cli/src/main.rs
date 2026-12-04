@@ -119,6 +119,10 @@ struct SignArgs {
     /// destination's exact path and query.
     #[arg(short = 'X', long, requires = "destination", conflicts_with_all = ["scope", "session"])]
     method: Option<String>,
+    /// Approve with this machine's enrolled YubiKey on another device: print
+    /// a link to open where the key is.
+    #[arg(long, conflicts_with_all = ["scope", "session"])]
+    remote: bool,
     #[command(flatten)]
     access: Access,
 }
@@ -336,21 +340,37 @@ fn clear_identity(path: &Path, mut input: impl BufRead, mut output: impl Write) 
 }
 
 async fn sign(args: SignArgs) -> Result<()> {
+    let identity_file = args.access.identity.identity_file.clone();
     let client = args.access.client()?;
     let scope = args.scope.as_deref();
-    let Some(url) = &args.destination else {
-        let assertion = client.sign_http(HttpAccess::Gateway).await?;
-        println!("{}", assertion.token()?);
-        return Ok(());
+    let access = match (&args.destination, &args.method) {
+        (None, _) => HttpAccess::Gateway,
+        (Some(url), Some(method)) => HttpAccess::Request { method, url },
+        (Some(url), None) => HttpAccess::Destination { url, scope },
     };
+    if args.remote {
+        let path = match identity_file {
+            Some(path) => path,
+            None => identity::default_path()?,
+        };
+        let approval = client
+            .remote_approval(access, &identity::load(&path)?)
+            .await?;
+        eprintln!(
+            "Open this link where your YubiKey is, within {} minutes:\n\n  {}\n\n\
+             Approve only if the page shows the code {}.",
+            approval.expires_in / 60,
+            approval.url,
+            approval.check
+        );
+        println!("{}", client.remote_assertion(&approval).await?);
+        return Ok(());
+    }
     if args.session {
+        let url = args.destination.as_ref().context("missing destination")?;
         println!("{}", client.forward_session(url, scope).await?);
         return Ok(());
     }
-    let access = match &args.method {
-        Some(method) => HttpAccess::Request { method, url },
-        None => HttpAccess::Destination { url, scope },
-    };
     println!("{}", client.sign_http(access).await?.token()?);
     Ok(())
 }

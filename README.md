@@ -181,6 +181,23 @@ upstream = "http://dashboard:3000"
 
 Enroll once at `origin`. Browser sign-in for other app hosts opens that origin and returns with a session for the app. A page served from `origin` can therefore ask for a sign-in to any app host, and the key prompt looks the same. When apps do not fully trust each other, give `origin` a hostname of its own with no upstream. Shomei refuses service worker scripts on `origin`, because a worker there would control the sign-in page for every app. An app that needs one must be served from its own hostname. For a named reverse API, use `shomei sign https://deploy.example.com/api/deploy` and send the assertion in `Authorization`. A named TCP route uses `shomei connect host:port` or `shomei ssh user@host` and issues a certificate bound to that route.
 
+## Approve from another device
+
+A command line sometimes runs where its YubiKey is not: on a server, or in a remote shell while the key is at a phone. `shomei sign --remote` asks for the approval there and takes it from the key somewhere else.
+
+```sh
+shomei sign --remote -X POST https://deploy.example.com/api/deploy
+# Open this link where your YubiKey is, within 5 minutes:
+#   https://gateway.example.com:8443/_shomei/approve/0Kx8t7Oj…
+# Approve only if the page shows the code A3BK-EDSH.
+```
+
+Open the link on a device that has the key and can reach the gateway. The page shows the site, what is being approved, the address that asked and the code. Compare the code with the command line's, then approve with the key. `sign --remote` then prints a token to send as `Authorization: Shomei <token>`, exactly as it prints an assertion without `--remote`.
+
+The token stands for the signature. It takes the same destination and `-X` as `sign`, works once, covers a whole site or one request, and leaves the same session or reusable approval behind, so `protected_paths` and their session times apply unchanged.
+
+Only the holder of the command line's key can approve. The machine needs the public identity of one of your keys, from `shomei init`. The approval can come from that key or from any other key the allowlist lists under the same user, so the key at your desk and the NFC key at your phone can be different ones: enroll both and give their entries the same `user::`. The gateway refuses every other key, so a link you are sent cannot sign someone else in as you unless they already hold your public identity. That identity is not a secret, so still approve only a link you started, and check the code. The link works once and for five minutes, and only the command line that asked can use the approval. One approval waits per person at a time: asking again cancels the link before it.
+
 ## Forward to a fleet
 
 Set `forwarding = true` and define `[scopes.fleet]` with permitted CIDRs and ports. Add `dns_suffixes` to require matching DNS names in those ranges. Shomei resolves destinations on the gateway and connects only to matching addresses. Every enrolled YubiKey can approve any configured scope. [Example configuration](shomei.example.toml)

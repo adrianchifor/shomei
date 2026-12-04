@@ -77,3 +77,31 @@ h1 {
   outline: 2px solid #ee9288;
   outline-offset: 4px;
 }
+
+dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.35rem 1rem;
+  margin: 1.5rem auto 0;
+  width: fit-content;
+  max-width: 100%;
+  text-align: left;
+}
+
+dl[hidden], button[hidden] { display: none; }
+dt { color: var(--muted); }
+dd { margin: 0; overflow-wrap: anywhere; }
+#check { font-weight: 600; letter-spacing: 0.08em; }
+
+button {
+  margin-top: 1.5rem;
+  border: 1px solid var(--rule);
+  border-radius: 0.45rem;
+  padding: 0.6rem 1rem;
+  background: var(--glow);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:disabled { opacity: 0.65; }

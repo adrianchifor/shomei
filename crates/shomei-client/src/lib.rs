@@ -161,6 +161,19 @@ impl Assertion {
     }
 }
 
+/// An approval waiting to be given on another device.
+#[derive(Debug, Deserialize)]
+pub struct RemoteApproval {
+    /// The page to open on the device that has the YubiKey.
+    pub url: Url,
+    /// A short code the page shows too, for the person to compare.
+    pub check: String,
+    /// Seconds until the link stops working.
+    pub expires_in: u64,
+    approval: String,
+    secret: String,
+}
+
 #[derive(Deserialize)]
 struct Started {
     challenge_id: Uuid,
@@ -254,6 +267,54 @@ impl Client {
             format!("HTTP access to any path at {site}, or to its whole forward scope")
         };
         self.sign_challenge("start", &body, &purpose).await
+    }
+
+    /// Asks for `access` to be approved on another device, with the key that
+    /// `identity` records. Show the person the link and the code, then wait
+    /// with [`Client::remote_assertion`].
+    pub async fn remote_approval(
+        &self,
+        access: HttpAccess<'_>,
+        identity: &StaticIdentity,
+    ) -> Result<RemoteApproval> {
+        let mut body = serde_json::json!({ "credential": identity.credential_id() });
+        match access {
+            HttpAccess::Gateway => {}
+            HttpAccess::Destination { url, scope } => {
+                ensure!(scope.is_none(), "a remote approval has no forward scope");
+                body["http_destination"] = url.as_str().into();
+            }
+            HttpAccess::Request { method, url } => {
+                body["http_destination"] = url.as_str().into();
+                body["http_method"] = method.into();
+            }
+        }
+        self.post("remote/start", &body).await
+    }
+
+    /// Waits until `approval` is given and returns a token to send where an
+    /// [`Assertion::token`] goes. Like one, it works once.
+    pub async fn remote_assertion(&self, approval: &RemoteApproval) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Status {
+            approved: bool,
+        }
+        let request = serde_json::json!({
+            "approval": approval.approval,
+            "secret": approval.secret,
+        });
+        let wait = Duration::from_secs(approval.expires_in.min(3600));
+        timeout(wait, async {
+            loop {
+                let status: Status = self.post("remote/status", &request).await?;
+                if status.approved {
+                    return Ok(format!("{}.{}", approval.approval, approval.secret));
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        })
+        .await
+        .context("the approval link expired before it was approved")?
     }
 
     /// Approves a short-lived mTLS certificate for the gateway's TCP

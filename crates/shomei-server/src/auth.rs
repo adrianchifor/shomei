@@ -107,6 +107,8 @@ pub enum Grant {
         next: String,
     },
     BrowserApproval(crate::http::approval::Intent),
+    /// A sign-in that a command line collects, by the code of its link.
+    Remote(String),
     Tcp(crate::tls::ClientKey),
     Forward {
         key: crate::tls::ClientKey,
@@ -334,11 +336,42 @@ impl Auth {
         grant: Grant,
         peer: IpAddr,
     ) -> Result<Challenge<RequestChallengeResponse>, ApiError> {
+        self.start_login_with(grant, peer, None)
+    }
+
+    /// Who holds the enrolled `key`: the user its entry names, or the key
+    /// itself when it names no one.
+    pub fn holder(&self, key: &CredentialID) -> Option<String> {
+        let devices = self.devices.read().ok()?;
+        let device = devices.get(key)?;
+        Some(match &device.user {
+            Some(user) => format!("user {user}"),
+            None => format!("key {}", B64.encode(key)),
+        })
+    }
+
+    /// Starts a challenge that only the `holder` of a key can answer: with
+    /// that key, or with another key that names the same user.
+    pub fn start_login_with(
+        &self,
+        grant: Grant,
+        peer: IpAddr,
+        holder: Option<&CredentialID>,
+    ) -> Result<Challenge<RequestChallengeResponse>, ApiError> {
         let (options, authentication, generation) = {
-            let devices = self
+            let table = self
                 .devices
                 .read()
                 .map_err(|_| ApiError::internal("identity table poisoned"))?;
+            let user = holder.and_then(|key| table.get(key)?.user.as_ref());
+            let devices: HashMap<&CredentialID, &Arc<Device>> = table
+                .iter()
+                .filter(|(id, device)| {
+                    holder.is_none_or(|key| {
+                        key == *id || (user.is_some() && device.user.as_ref() == user)
+                    })
+                })
+                .collect();
             if devices.is_empty() {
                 return Err(NOT_ALLOWED);
             }

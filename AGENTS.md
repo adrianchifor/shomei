@@ -321,6 +321,20 @@ let session = client.forward_session(&internal, None).await?;
 
 To avoid a touch per request on a reverse site, send the assertion once, keep the session cookie from the response, and send that cookie until the gateway returns `401`. Use `HttpAccess::Request` for writes that must be approved one at a time. Pass a scope name when the gateway has more than one forward scope.
 
+### Approve from a machine without the key
+
+`Client::remote_approval` asks the gateway for a link, and needs no key on the machine. It takes the same `HttpAccess` as `sign_http`, and the public identity of the key that will approve, from `identity::load`. Show the person `url` and `check`. They open the link where the key is, compare the code and approve. `Client::remote_assertion` waits for that and returns a token to send where `Assertion::token` goes. It fails when the link expires, five minutes after it was made.
+
+```rust
+let identity = identity::load(&identity::default_path()?)?;
+let approval = client.remote_approval(HttpAccess::Gateway, &identity).await?;
+eprintln!("Open {} and check the code {}", approval.url, approval.check);
+let token = client.remote_assertion(&approval).await?;
+// Send as `Authorization: Shomei <token>`, once.
+```
+
+The gateway accepts the approval from that key, or from another key that the allowlist lists under the same user, and from no one else's. A `Prompt` is still required to build the `Client`, and is not called. Reverse HTTP only: a forward scope or a TCP certificate needs the key on the machine. [How it works](README.md#approve-from-another-device)
+
 ### Open TCP tunnels
 
 `Client::tunnel` approves a short-lived mTLS certificate and returns a `Tunnel`. `Tunnel::open` returns a byte stream to a `HOST:PORT` destination in the forward scope or to a named TCP route. One approval serves every stream until `Tunnel::deadline`, which follows `tcp.cert_ttl_seconds` on the gateway. Open streams close then, so approve a new tunnel before the deadline for long-lived work.
@@ -395,6 +409,7 @@ For direct Tailscale SSH, call `Client::approve_tailscale_ssh(host)` and then `O
 | `init`, `get-id` | `identity::enroll`, `identity::save`, `identity::load`, `encode_identity` |
 | `sign` | `Client::sign_http` with `HttpAccess::Gateway`, `Destination`, or `Request` |
 | `sign --session` | `Client::forward_session` |
+| `sign --remote` | `Client::remote_approval`, then `Client::remote_assertion` |
 | `mtls` | `Client::tcp_credentials`, then `Credentials::write` |
 | `connect` | `Client::tunnel` or `Credentials::tunnel`, then `Tunnel::open` or `Tunnel::serve` |
 | `ssh` | `Client::tunnel` or `Client::ssh_relay`, then `ssh::OpenSsh::run_over` |
