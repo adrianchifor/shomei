@@ -27,7 +27,6 @@ use url::Url;
 
 use crate::https_origin;
 
-/// An OpenSSH invocation.
 #[derive(Clone, Debug, Default)]
 pub struct OpenSsh {
     /// `USER@HOST`, where the host is an allowed destination or relay alias.

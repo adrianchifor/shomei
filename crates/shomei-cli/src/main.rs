@@ -208,7 +208,6 @@ struct SshArgs {
     command: Vec<OsString>,
 }
 
-/// Prompts on the terminal, as the SDK asks for a PIN or a touch.
 #[derive(Debug)]
 struct Terminal;
 

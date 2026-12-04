@@ -1,5 +1,3 @@
-//! The `shomei-server` gateway.
-
 mod auth;
 #[cfg(test)]
 mod client_tests;

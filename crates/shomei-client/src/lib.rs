@@ -131,7 +131,6 @@ pub fn tls_client(
     )
 }
 
-/// What an HTTP approval covers.
 #[derive(Clone, Copy, Debug)]
 pub enum HttpAccess<'a> {
     /// Any path on the gateway's own upstream.

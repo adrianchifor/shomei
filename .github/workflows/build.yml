@@ -95,6 +95,5 @@ jobs:
             package-${{ env.RUST_TOOLCHAIN }}-
       - name: Package and verify the SDK
         run: |
-          # As the crates job does, without the release version.
           rm Cargo.lock
           cargo "+$RUST_TOOLCHAIN" publish --dry-run --allow-dirty -p shomei-core -p shomei-client

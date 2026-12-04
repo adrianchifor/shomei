@@ -192,7 +192,6 @@ impl UserHeaders {
         Ok(())
     }
 
-    /// The file this table is read from, if it has one.
     pub fn file(&self) -> Option<&Path> {
         self.file.as_deref()
     }
