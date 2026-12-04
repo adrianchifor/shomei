@@ -24,8 +24,7 @@ pub struct IdentitySetup {
     policy: YubikeyPolicy,
 }
 
-/// Starts an enrollment for `origin`. Every YubiKey 5 a gateway can be set
-/// to accept may enroll; the gateway decides which of them it admits.
+/// Starts an enrollment for `origin`. The gateway decides which keys it admits.
 pub fn prepare_identity(
     origin: &Url,
     u2f: bool,
@@ -81,14 +80,12 @@ impl IdentitySetup {
 }
 
 impl StaticIdentity {
-    /// Whether the key is a YubiKey 5 with firmware before 5.7.4, which a
-    /// gateway accepts only when its `allow_older_yubikey_5` setting is on.
+    /// Whether a gateway needs `allow_older_yubikey_5` to accept this key.
     pub fn needs_older_yubikey_5(&self) -> bool {
         crate::attested_by_older_root(&self.attestation)
     }
 
-    /// Verifies the record against its own origin and the widest policy a
-    /// gateway can be set to.
+    /// Verifies the record against its own origin.
     pub fn verify(&self) -> Result<()> {
         let webauthn = build_webauthn(&self.origin)?;
         let policy = YubikeyPolicy::new(u2f::is_u2f(&self.attestation)?, true)?;

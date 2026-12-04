@@ -110,13 +110,11 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 }
 
 /// Which authenticators may enroll: the Yubico attestation roots, the FIDO
-/// issuers under them and, when allowed, the older root for YubiKey 5 keys
-/// made before Yubico introduced those issuers, and the YubiKey 4 U2F root.
+/// issuers under them and, when allowed, the older YubiKey 5 and YubiKey 4 root.
 pub struct YubikeyPolicy {
     pub(crate) roots: AttestationCaList,
     pub(crate) paths: Vec<AttestationPath>,
-    /// The older YubiKey 5 root while it is not allowed, to say so when a
-    /// key it attests is refused.
+    /// The older root while it is not allowed, to name the setting on refusal.
     pub(crate) refused_root: Option<CertificateDer<'static>>,
     pub(crate) u2f: Option<U2fPolicy>,
 }
@@ -127,9 +125,8 @@ pub(crate) struct AttestationPath {
 }
 
 impl YubikeyPolicy {
-    /// The built-in Yubico policy: YubiKey 5 keys with firmware 5.7.4 or
-    /// later, firmware 5.7.0 to 5.7.3 as well when `allow_older_yubikey_5` is
-    /// set, and YubiKey 4 U2F keys when `allow_yubikey_4` is set.
+    /// The built-in Yubico policy for YubiKey 5 keys, with firmware 5.7.0 to
+    /// 5.7.3 and YubiKey 4 U2F keys when their flags are set.
     pub fn new(allow_yubikey_4: bool, allow_older_yubikey_5: bool) -> Result<Self> {
         let pem = include_bytes!("../assets/yubico/root-1.pem");
         let root = CertificateDer::from_pem_slice(pem)?;
@@ -167,9 +164,8 @@ impl YubikeyPolicy {
             });
         }
         ensure!(!paths.is_empty(), "missing Yubico FIDO issuers");
-        // Firmware 5.7.0 to 5.7.3 is attested by the older root directly, with
-        // no issuer between. The root also attests older and weaker keys, so
-        // it is trusted for the firmware 5.7 models alone.
+        // The older root also attests weaker keys, so it is trusted for the
+        // firmware 5.7 models alone.
         let legacy = older_root()?;
         let refused_root = if allow_older_yubikey_5 {
             for id in YUBIKEY_5_7_MODELS {
@@ -278,16 +274,14 @@ impl YubikeyPolicy {
     }
 }
 
-/// The root that attests YubiKey 5 keys with firmware before 5.7.4, and
-/// YubiKey 4 keys.
 fn older_root() -> Result<CertificateDer<'static>> {
     Ok(CertificateDer::from_pem_slice(include_bytes!(
         "../assets/yubico/u2f-root.pem"
     ))?)
 }
 
-/// Whether the packed attestation in `credential` is signed by the older
-/// root directly, as a YubiKey 5 with firmware before 5.7.4 is.
+/// Whether the older root signed the attestation directly, as it does for
+/// YubiKey 5 firmware before 5.7.4.
 pub(crate) fn attested_by_older_root(credential: &RegisterPublicKeyCredential) -> bool {
     let leaf = || -> Option<Vec<u8>> {
         let object: Value =
@@ -331,9 +325,8 @@ fn issued_by(cert: &[u8], issuer: &[u8]) -> bool {
         && cert.verify_signature(Some(issuer.public_key())).is_ok()
 }
 
-/// The models in [`YUBIKEY_5_MODELS`] with firmware 5.7, by Yubico's table of
-/// hardware AAGUIDs. Firmware 5.7.0 fixed the extraction of ECDSA keys through
-/// a side channel, so keys older than these are not accepted at all.
+/// The firmware 5.7 models, by Yubico's table of hardware AAGUIDs. 5.7.0 fixed
+/// the side-channel extraction of ECDSA keys, so nothing older is accepted.
 pub(crate) const YUBIKEY_5_7_MODELS: &[&str] = &[
     "19083c3d-8383-4b18-bc03-8f1c9ab2fd1b",
     "20ac7a17-c814-4833-93fe-539f0d5e3389",

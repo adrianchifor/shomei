@@ -94,10 +94,8 @@ fn older_yubikey_5_keys_enroll_only_where_the_policy_allows_them() {
     record
         .verify_for(&origin, &webauthn, &fixture.older_policy(older))
         .unwrap();
-    // The fixture root is not Yubico's, so this is not one of the real older keys.
     assert!(!record.needs_older_yubikey_5());
 
-    // The same certificate does not vouch for a model the root is not trusted for.
     assert!(enroll(fixture.older_policy(older), fixture.model).is_err());
     assert!(
         record
@@ -105,7 +103,6 @@ fn older_yubikey_5_keys_enroll_only_where_the_policy_allows_them() {
             .is_err()
     );
 
-    // A gateway on the default policy refuses the key and says which setting admits it.
     let refused = |error: anyhow::Error| format!("{error:#}").contains("allow_older_yubikey_5");
     assert!(enroll(fixture.refusing_policy(), older).is_err_and(refused));
     assert!(
@@ -132,7 +129,6 @@ fn the_built_in_policy_trusts_the_older_root_only_when_asked() {
     let older = wider.paths.last().unwrap();
     assert!(older.intermediates.is_empty());
     assert_eq!(older.issuer, older_root().unwrap());
-    // Every firmware 5.7 model is one the policy accepts at all.
     assert!(
         YUBIKEY_5_7_MODELS
             .iter()

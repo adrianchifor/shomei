@@ -16,7 +16,6 @@ pub struct Fixture {
     pub intermediate: Certificate,
     pub leaf: Certificate,
     pub attestation_key: KeyPair,
-    /// An attestation certificate that the root signed with no issuer between.
     pub older_leaf: Certificate,
     pub older_key: KeyPair,
     pub model: Uuid,
@@ -82,8 +81,7 @@ impl Fixture {
         }
     }
 
-    /// The policy of a gateway that also accepts `model` keys attested by
-    /// the root directly, as YubiKey 5 firmware before 5.7.4 is.
+    /// A policy that accepts `model` keys the root attests directly.
     pub fn older_policy(&self, model: Uuid) -> YubikeyPolicy {
         let mut roots = AttestationCaListBuilder::new();
         roots
@@ -105,7 +103,6 @@ impl Fixture {
         }
     }
 
-    /// The default policy, which knows the older root only to refuse it.
     pub fn refusing_policy(&self) -> YubikeyPolicy {
         let mut policy = self.policy();
         policy.refused_root = Some(self.root.der().clone());
