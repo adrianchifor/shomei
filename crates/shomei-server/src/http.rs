@@ -357,7 +357,7 @@ fn routes(state: Arc<App>) -> Router {
         .route("/api/auth/finish", post(login_finish))
         .route("/api/auth/remote/start", post(remote::start))
         .route("/api/auth/remote/check", post(remote::check))
-        .route("/api/auth/remote/finish", post(remote::finish))
+        .route("/api/auth/remote/status", post(remote::status))
         .route("/approve/{code}", get(remote::page))
         .route("/approve.js", get(remote::script))
         .route("/api/auth/tailscale/start", post(tailscale_start))
@@ -880,6 +880,67 @@ fn from_browser(headers: &HeaderMap) -> bool {
             .any(|name| name.as_str().starts_with("sec-fetch-"))
 }
 
+/// The grant for `url` at a reverse site, bound to one request when `method`
+/// is given. `None` when the host is not a reverse site.
+fn reverse_grant(
+    app: &App,
+    url: &url::Url,
+    method: Option<String>,
+) -> Result<Option<Grant>, ApiError> {
+    let host = Endpoint::parse(
+        &url[url::Position::BeforeHost..url::Position::AfterPort],
+        url.port_or_known_default(),
+    )
+    .ok()
+    .filter(|_| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
+    .ok_or(ApiError(
+        StatusCode::BAD_REQUEST,
+        "invalid HTTP destination",
+    ))?;
+    let bound = method
+        .map(|method| {
+            let method = method.parse::<Method>().ok()?;
+            let target = url[url::Position::BeforePath..url::Position::AfterQuery]
+                .parse()
+                .ok()?;
+            (method != Method::CONNECT).then_some((method, target))
+        })
+        .map(|bound| bound.ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid HTTP method")))
+        .transpose()?;
+    if app.upstreams.contains_key(&host) || app.allow_unlisted_host {
+        let host = if app.upstreams.contains_key(&host) {
+            host
+        } else {
+            app.canonical.clone()
+        };
+        return Ok(Some(match bound {
+            Some((method, target)) => Grant::HttpRequest {
+                host,
+                method,
+                target,
+            },
+            None => Grant::HttpHost(host),
+        }));
+    }
+    if bound.is_some() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "a method can only bind a reverse HTTP request",
+        ));
+    }
+    if app.hostnames.contains(&host.host) {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "HTTP upstream is not configured for that authority",
+        ));
+    }
+    Ok(None)
+}
+
 async fn login_start(
     State(app): State<Arc<App>>,
     Extension(peer): Extension<Peer>,
@@ -924,17 +985,15 @@ async fn login_start(
             return Err(CLI_ONLY);
         }
         if let Some(code) = body.remote_approval.take() {
-            // The person approving reads the request on the gateway's own page.
             if !approval::same_origin_browser(&headers, &app.canonical, true) {
                 return Err(REMOTE_ORIGIN);
             }
-            if !app.remotes.awaiting(&code)? {
-                return Err(ApiError(
-                    StatusCode::NOT_FOUND,
-                    "this approval link has expired or was already used",
-                ));
-            }
-            return Ok(Json(app.auth.start_login(Grant::Remote(code), peer)?));
+            let key = app.remotes.awaiting(&code)?;
+            return Ok(Json(app.auth.start_login_with(
+                Grant::Remote(code),
+                peer,
+                Some(&key),
+            )?));
         }
         if let Some(browser) = body.browser_approval.take() {
             if !approval::same_origin_browser(&headers, &app.canonical, true) {
@@ -968,61 +1027,10 @@ async fn login_start(
             ));
         }
         if let Some(url) = body.http_destination.take() {
-            let host = Endpoint::parse(
-                &url[url::Position::BeforeHost..url::Position::AfterPort],
-                url.port_or_known_default(),
-            )
-            .ok()
-            .filter(|_| {
-                matches!(url.scheme(), "http" | "https")
-                    && url.username().is_empty()
-                    && url.password().is_none()
-            })
-            .ok_or(ApiError(
-                StatusCode::BAD_REQUEST,
-                "invalid HTTP destination",
-            ))?;
-            let bound = body
-                .http_method
-                .take()
-                .map(|method| {
-                    let method = method.parse::<Method>().ok()?;
-                    let target = url[url::Position::BeforePath..url::Position::AfterQuery]
-                        .parse()
-                        .ok()?;
-                    (method != Method::CONNECT).then_some((method, target))
-                })
-                .map(|bound| bound.ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid HTTP method")))
-                .transpose()?;
-            if app.upstreams.contains_key(&host) || app.allow_unlisted_host {
-                let host = if app.upstreams.contains_key(&host) {
-                    host
-                } else {
-                    app.canonical.clone()
-                };
-                let grant = match bound {
-                    Some((method, target)) => Grant::HttpRequest {
-                        host,
-                        method,
-                        target,
-                    },
-                    None => Grant::HttpHost(host),
-                };
-                return Ok(Json(app.auth.start_login(grant, peer)?));
+            match reverse_grant(app, &url, body.http_method.take())? {
+                Some(grant) => return Ok(Json(app.auth.start_login(grant, peer)?)),
+                None => body.forward = true,
             }
-            if bound.is_some() {
-                return Err(ApiError(
-                    StatusCode::BAD_REQUEST,
-                    "a method can only bind a reverse HTTP request",
-                ));
-            }
-            if app.hostnames.contains(&host.host) {
-                return Err(ApiError(
-                    StatusCode::NOT_FOUND,
-                    "HTTP upstream is not configured for that authority",
-                ));
-            }
-            body.forward = true;
         }
         if body.http_method.is_some() {
             return Err(ApiError(
@@ -1419,9 +1427,13 @@ fn check_generation(app: &App, generation: u64) -> Result<(), ApiError> {
     }
 }
 
-fn signed_header(
-    headers: &HeaderMap,
-) -> Result<Option<SignedChallenge<PublicKeyCredential>>, ApiError> {
+/// A key's signature, or the token of an approval given on another device.
+enum Approval {
+    Signed(Box<SignedChallenge<PublicKeyCredential>>),
+    Remote(String),
+}
+
+fn signed_header(headers: &HeaderMap) -> Result<Option<Approval>, ApiError> {
     let entries = headers.get_all(AUTHORIZATION);
     for value in entries.iter().filter_map(|value| value.to_str().ok()) {
         let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
@@ -1432,7 +1444,11 @@ fn signed_header(
                     "invalid Shomei authorization",
                 ));
             }
-            return decode_assertion(token).map(Some);
+            // A signature is base64url, which has no dot.
+            if token.contains('.') && token.len() <= 256 {
+                return Ok(Some(Approval::Remote(token.to_owned())));
+            }
+            return decode_assertion(token).map(|signed| Some(Approval::Signed(Box::new(signed))));
         }
     }
     Ok(None)
@@ -1590,7 +1606,10 @@ async fn reverse(
             request.uri().path_and_query().cloned(),
         );
         let result = auth_work(app.clone(), move |app| {
-            let (grant, generation, user) = app.auth.finish_login(signed)?;
+            let (grant, generation, user) = match signed {
+                Approval::Signed(signed) => app.auth.finish_login(*signed)?,
+                Approval::Remote(token) => app.remotes.take(&token)?,
+            };
             // An assertion bound to one request buys neither another request
             // nor a session.
             let accepted = match grant {

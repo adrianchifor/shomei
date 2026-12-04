@@ -336,11 +336,31 @@ impl Auth {
         grant: Grant,
         peer: IpAddr,
     ) -> Result<Challenge<RequestChallengeResponse>, ApiError> {
+        self.start_login_with(grant, peer, None)
+    }
+
+    pub fn enrolled(&self, key: &CredentialID) -> bool {
+        self.devices
+            .read()
+            .is_ok_and(|devices| devices.contains_key(key))
+    }
+
+    /// Starts a challenge that `only` one enrolled key can answer.
+    pub fn start_login_with(
+        &self,
+        grant: Grant,
+        peer: IpAddr,
+        only: Option<&CredentialID>,
+    ) -> Result<Challenge<RequestChallengeResponse>, ApiError> {
         let (options, authentication, generation) = {
-            let devices = self
+            let table = self
                 .devices
                 .read()
                 .map_err(|_| ApiError::internal("identity table poisoned"))?;
+            let devices: HashMap<&CredentialID, &Arc<Device>> = table
+                .iter()
+                .filter(|(id, _)| only.is_none_or(|only| only == *id))
+                .collect();
             if devices.is_empty() {
                 return Err(NOT_ALLOWED);
             }

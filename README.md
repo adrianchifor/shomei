@@ -183,18 +183,20 @@ Enroll once at `origin`. Browser sign-in for other app hosts opens that origin a
 
 ## Approve from another device
 
-A command line sometimes runs where the YubiKey is not: on a server, in a remote shell, on a machine across the room. `shomei login --remote` signs in there with a key that is somewhere else, such as an NFC key at a phone.
+A command line sometimes runs where its YubiKey is not: on a server, or in a remote shell while the key is at a phone. `shomei sign --remote` asks for the approval there and takes it from the key somewhere else.
 
 ```sh
-shomei login --remote --proxy https://gateway.example.com:8443
-# Open this link on a device with your YubiKey, within 5 minutes:
+shomei sign --remote -X POST https://deploy.example.com/api/deploy
+# Open this link where your YubiKey is, within 5 minutes:
 #   https://gateway.example.com:8443/_shomei/approve/0Kx8t7Oj…
 # Approve only if the page shows the code A3BK-EDSH.
 ```
 
-Open the link on a device that has an enrolled key and can reach the gateway. The page shows the site, the address the request came from and the code. Check the code against the one the command line printed, then approve with the key. The command line prints the session cookie for the site, to send in a `Cookie` header until `session_ttl_seconds` expires. Add a site's URL to sign in to another host behind the gateway.
+Open the link on a device that has the key and can reach the gateway. The page shows the site, what is being approved, the address that asked and the code. Compare the code with the command line's, then approve with the key. `sign --remote` then prints a token to send as `Authorization: Shomei <token>`, exactly as it prints an assertion without `--remote`.
 
-The command line that asked holds a secret the link does not carry, so only it can collect the session. The link works once and for five minutes. Whoever approves it signs that command line in as themselves, so approve a link only when you started it, and check the code: a link someone sends you is theirs. This works for a site that asks for a sign-in. A site with `protected_paths` approves each request, and has no session to hand over.
+The token stands for the signature. It takes the same destination and `-X` as `sign`, works once, covers a whole site or one request, and leaves the same session or reusable approval behind, so `protected_paths` and their session times apply unchanged.
+
+Only the key that the command line is enrolled with can approve. The machine needs the key's public identity from `shomei init`, and the gateway refuses the approval from any other key, so a link you are sent cannot sign someone else in as you unless they already hold your public identity. That identity is not a secret, so still approve only a link you started, and check the code. The link works once and for five minutes, and only the command line that asked can use the approval.
 
 ## Forward to a fleet
 

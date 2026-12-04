@@ -230,6 +230,30 @@ fn reloads_identities_and_consumes_single_use_challenges() {
         Ok((Grant::Http, 0, None))
     ));
 
+    let hers = CredentialID::from(shomei_core::testing::hash(alice.der_bytes()).to_vec());
+    assert!(auth.enrolled(&hers));
+    let challenge = auth
+        .start_login_with(Grant::Http, peer, Some(&hers))
+        .unwrap();
+    assert_eq!(challenge.options.public_key.allow_credentials.len(), 1);
+    assert!(
+        auth.finish_login(assertion(&challenge, &operator, 0x05, 9))
+            .is_err()
+    );
+    let challenge = auth
+        .start_login_with(Grant::Http, peer, Some(&hers))
+        .unwrap();
+    assert!(matches!(
+        auth.finish_login(assertion(&challenge, &alice, 0x05, 2)),
+        Ok((Grant::Http, 0, None))
+    ));
+    let nobody = CredentialID::from(vec![0; 32]);
+    assert!(!auth.enrolled(&nobody));
+    assert!(
+        auth.start_login_with(Grant::Http, peer, Some(&nobody))
+            .is_err()
+    );
+
     let challenge = auth.start_login(Grant::Http, peer).unwrap();
     let mut unsigned = serde_json::to_value(&alice_record).unwrap();
     unsigned["attested_label"] = json!("renamed");
@@ -357,6 +381,10 @@ pub(crate) struct TestSigner {
 }
 
 impl TestSigner {
+    pub(crate) fn credential(&self) -> String {
+        B64.encode(shomei_core::testing::hash(self.key.der_bytes()))
+    }
+
     pub(crate) fn sign(&self, challenge: &[u8], counter: u32) -> PublicKeyCredential {
         assertion_at(&self.origin, challenge, &self.key, self.flags, counter)
     }

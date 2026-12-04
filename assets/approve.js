@@ -30,15 +30,16 @@ async function load() {
   try {
     const request = await post("/_shomei/api/auth/remote/check", { approval });
     document.querySelector("#site").textContent = request.site;
+    document.querySelector("#approves").textContent = request.request
+      ? "only " + request.request
+      : "access to this site";
     document.querySelector("#from").textContent = request.requested_from;
     document.querySelector("#check").textContent = request.check;
     document.querySelector("#request").hidden = false;
     if (request.approved) {
-      notice.textContent = "This sign-in was already approved.";
+      notice.textContent = "This was already approved.";
       return;
     }
-    // The person compares the code and decides, so nothing asks for the key
-    // until they press the button.
     notice.textContent = "Approve only if this code is the one your command line shows.";
     button.hidden = false;
     button.addEventListener("click", approve);

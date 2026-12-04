@@ -2210,7 +2210,6 @@ async fn user_headers_follow_their_file_without_a_restart() {
     assert_eq!(as_alice().await, "alice@example.test|-");
 }
 
-/// A request as the gateway's own page sends it from a browser.
 fn from_gateway_page(mut request: Request) -> Request {
     let headers = request.headers_mut();
     headers.insert(ORIGIN, HeaderValue::from_static("https://localhost:8443"));
@@ -2218,44 +2217,70 @@ fn from_gateway_page(mut request: Request) -> Request {
     request
 }
 
+const REMOTE_START: &str = "/_shomei/api/auth/remote/start";
+const REMOTE_STATUS: &str = "/_shomei/api/auth/remote/status";
+
+async fn approve_link(router: &Router, signer: &TestSigner, code: &Value, counter: u32) {
+    let challenge = json!({ "remote_approval": code });
+    let started = send(
+        router,
+        from_gateway_page(post_json("/_shomei/api/auth/start", challenge)),
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started = json_body(started).await;
+    let allowed = started["publicKey"]["allowCredentials"].as_array().unwrap();
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed[0]["id"], signer.credential());
+    let signed = signed_answer(signer, &started, counter);
+    let approved = send(
+        router,
+        from_gateway_page(post_json("/_shomei/api/auth/finish", signed)),
+    )
+    .await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    assert!(!approved.headers().contains_key(SET_COOKIE));
+    assert_eq!(json_body(approved).await, json!({ "approved": true }));
+}
+
+fn remote_token(opened: &Value) -> String {
+    format!(
+        "Shomei {}.{}",
+        opened["approval"].as_str().unwrap(),
+        opened["secret"].as_str().unwrap()
+    )
+}
+
 #[tokio::test]
-async fn a_sign_in_approved_on_another_device_goes_to_the_command_line_that_asked() {
+async fn an_approval_given_on_another_device_is_spent_like_a_signature() {
     let (state, router, signer, identities, _dir) = identity_gateway("").await;
     name_key(&state, &identities, Some("alice@example.test"));
-    let start = "/_shomei/api/auth/remote/start";
-    let finish = "/_shomei/api/auth/remote/finish";
     let status = async |request: Request| send(&router, request).await.status();
+    let ask = json!({ "credential": signer.credential() });
 
-    // Only a command line opens a link, and only for a site with a sign-in.
     assert_eq!(
-        status(from_gateway_page(post_json(start, json!({})))).await,
+        status(from_gateway_page(post_json(REMOTE_START, ask.clone()))).await,
         StatusCode::FORBIDDEN
     );
-    let elsewhere = json!({ "site": "https://other.example.test/" });
+    let stranger = json!({ "credential": URL_SAFE_NO_PAD.encode([7; 32]) });
     assert_eq!(
-        status(post_json(start, elsewhere)).await,
-        StatusCode::BAD_REQUEST
+        status(post_json(REMOTE_START, stranger)).await,
+        StatusCode::FORBIDDEN
     );
 
-    let opened = json_body(send(&router, post_json(start, json!({}))).await).await;
+    let opened = json_body(send(&router, post_json(REMOTE_START, ask)).await).await;
     let code = opened["approval"].as_str().unwrap();
-    let secret = opened["secret"].as_str().unwrap();
     assert_eq!(
         opened["url"],
         format!("https://localhost:8443/_shomei/approve/{code}")
     );
     assert_eq!(code.len(), 43);
     assert_eq!(opened["check"].as_str().unwrap().len(), 9);
-    let collect = |secret: &str| post_json(finish, json!({ "approval": code, "secret": secret }));
-
-    let page = send(
-        &router,
-        request(&format!("/_shomei/approve/{code}"))
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(page.status(), StatusCode::OK);
+    let page = request(&format!("/_shomei/approve/{code}"));
+    assert_eq!(
+        status(page.body(Body::empty()).unwrap()).await,
+        StatusCode::OK
+    );
     let details = from_gateway_page(post_json(
         "/_shomei/api/auth/remote/check",
         json!({ "approval": code }),
@@ -2264,42 +2289,33 @@ async fn a_sign_in_approved_on_another_device_goes_to_the_command_line_that_aske
         json_body(send(&router, details).await).await,
         json!({
             "site": "https://localhost:8443",
+            "request": null,
             "requested_from": "127.0.0.1",
             "check": opened["check"],
             "approved": false,
         })
     );
 
-    // Nothing is handed over before the approval, or without the secret.
+    let poll =
+        |secret: &Value| post_json(REMOTE_STATUS, json!({ "approval": code, "secret": secret }));
     assert_eq!(
-        json_body(send(&router, collect(secret)).await).await,
-        json!({ "pending": true })
+        json_body(send(&router, poll(&opened["secret"])).await).await,
+        json!({ "approved": false })
     );
-    assert_eq!(status(collect("guess")).await, StatusCode::NOT_FOUND);
+    assert_eq!(status(poll(&json!("guess"))).await, StatusCode::NOT_FOUND);
+    let token = remote_token(&opened);
+    let early = spoofed("/").header(AUTHORIZATION, &token);
+    assert_eq!(
+        status(early.body(Body::empty()).unwrap()).await,
+        StatusCode::UNAUTHORIZED
+    );
 
-    // The approval happens on the gateway's page, with the key.
     let challenge = json!({ "remote_approval": code });
     assert_eq!(
         status(post_json("/_shomei/api/auth/start", challenge.clone())).await,
         StatusCode::FORBIDDEN
     );
-    let started = send(
-        &router,
-        from_gateway_page(post_json("/_shomei/api/auth/start", challenge.clone())),
-    )
-    .await;
-    assert_eq!(started.status(), StatusCode::OK);
-    let signed = signed_answer(&signer, &json_body(started).await, 1);
-    let approved = send(
-        &router,
-        from_gateway_page(post_json("/_shomei/api/auth/finish", signed)),
-    )
-    .await;
-    assert_eq!(approved.status(), StatusCode::OK);
-    assert!(!approved.headers().contains_key(SET_COOKIE));
-    assert_eq!(json_body(approved).await, json!({ "approved": true }));
-
-    // A link is approved once, and its session is not for a browser.
+    approve_link(&router, &signer, &opened["approval"], 1).await;
     assert_eq!(
         status(from_gateway_page(post_json(
             "/_shomei/api/auth/start",
@@ -2309,67 +2325,89 @@ async fn a_sign_in_approved_on_another_device_goes_to_the_command_line_that_aske
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        status(from_gateway_page(collect(secret))).await,
+        status(from_gateway_page(poll(&opened["secret"]))).await,
         StatusCode::FORBIDDEN
     );
+    assert_eq!(
+        json_body(send(&router, poll(&opened["secret"])).await).await,
+        json!({ "approved": true })
+    );
 
-    let session = json_body(send(&router, collect(secret)).await).await;
-    assert_eq!(session["site"], "https://localhost:8443");
-    let cookie = session["cookie"].as_str().unwrap();
-    assert!(cookie.starts_with("__Host-shomei="));
-    assert_eq!(status(collect(secret)).await, StatusCode::NOT_FOUND);
-
-    // The session is the approver's, as if they had signed in here.
-    let signed_in = spoofed("/").header(COOKIE, cookie);
+    let approved = spoofed("/").header(AUTHORIZATION, &token);
+    let approved = send(&router, approved.body(Body::empty()).unwrap()).await;
+    let session = shomei_cookie(&approved);
+    assert_eq!(seen(approved).await, "alice@example.test|admin,user");
+    let again = spoofed("/").header(AUTHORIZATION, &token);
+    assert_eq!(
+        status(again.body(Body::empty()).unwrap()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let signed_in = spoofed("/").header(COOKIE, session);
     let signed_in = send(&router, signed_in.body(Body::empty()).unwrap()).await;
     assert_eq!(seen(signed_in).await, "alice@example.test|admin,user");
 }
 
 #[tokio::test]
-async fn a_remote_approval_ends_with_the_key_and_has_no_place_on_a_site_of_single_approvals() {
-    let (state, router, signer, identities, _dir) = identity_gateway("").await;
+async fn a_remote_approval_covers_protected_paths_and_single_requests() {
+    let site = r#"protected_paths = ["/deploy"]
+        protected_session_ttl_seconds = 60"#;
+    let (state, router, signer, identities, _dir) = identity_gateway(site).await;
     name_key(&state, &identities, Some("alice@example.test"));
-    let opened = json_body(
-        send(
-            &router,
-            post_json("/_shomei/api/auth/remote/start", json!({})),
-        )
-        .await,
-    )
-    .await;
-    let challenge = json!({ "remote_approval": opened["approval"] });
-    let started = send(
-        &router,
-        from_gateway_page(post_json("/_shomei/api/auth/start", challenge)),
-    )
-    .await;
-    let signed = signed_answer(&signer, &json_body(started).await, 1);
-    let approved = send(
-        &router,
-        from_gateway_page(post_json("/_shomei/api/auth/finish", signed)),
-    )
-    .await;
-    assert_eq!(approved.status(), StatusCode::OK);
+    let open = async |access: Value| {
+        let mut ask = access;
+        ask["credential"] = signer.credential().into();
+        json_body(send(&router, post_json(REMOTE_START, ask)).await).await
+    };
+    let deploy = |path: &str, token: &str| {
+        let request = spoofed(path).method(Method::POST);
+        request.header(AUTHORIZATION, token).body(Body::empty())
+    };
 
-    // The key changes hands before the session is collected.
+    let bound = json!({
+        "http_destination": "https://localhost:8443/deploy?env=prod",
+        "http_method": "POST",
+    });
+    let opened = open(bound.clone()).await;
+    let details = from_gateway_page(post_json(
+        "/_shomei/api/auth/remote/check",
+        json!({ "approval": opened["approval"] }),
+    ));
+    let details = json_body(send(&router, details).await).await;
+    assert_eq!(details["request"], "POST /deploy?env=prod");
+    approve_link(&router, &signer, &opened["approval"], 1).await;
+    let other = send(
+        &router,
+        deploy("/deploy?env=staging", &remote_token(&opened)).unwrap(),
+    )
+    .await;
+    assert_eq!(other.status(), StatusCode::UNAUTHORIZED);
+
+    let opened = open(bound).await;
+    approve_link(&router, &signer, &opened["approval"], 2).await;
+    let once = send(
+        &router,
+        deploy("/deploy?env=prod", &remote_token(&opened)).unwrap(),
+    )
+    .await;
+    assert!(!once.headers().contains_key(SET_COOKIE));
+    assert_eq!(seen(once).await, "alice@example.test|admin,user");
+
+    let opened = open(json!({ "http_destination": "https://localhost:8443/" })).await;
+    approve_link(&router, &signer, &opened["approval"], 3).await;
+    let first = send(&router, deploy("/deploy", &remote_token(&opened)).unwrap()).await;
+    let reusable = shomei_cookie(&first);
+    assert_eq!(seen(first).await, "alice@example.test|admin,user");
+    let reused = spoofed("/deploy")
+        .method(Method::POST)
+        .header(COOKIE, reusable);
+    let reused = send(&router, reused.body(Body::empty()).unwrap()).await;
+    assert_eq!(seen(reused).await, "alice@example.test|admin,user");
+
+    let opened = open(json!({ "http_destination": "https://localhost:8443/" })).await;
+    approve_link(&router, &signer, &opened["approval"], 4).await;
     name_key(&state, &identities, Some("bob@example.test"));
-    let collect = post_json(
-        "/_shomei/api/auth/remote/finish",
-        json!({ "approval": opened["approval"], "secret": opened["secret"] }),
-    );
-    assert_eq!(
-        send(&router, collect).await.status(),
-        StatusCode::UNAUTHORIZED
-    );
-
-    let site = r#"protected_paths = ["/deploy"]"#;
-    let (_state, router, _signer, _identities, _dir) = identity_gateway(site).await;
-    let refused = send(
-        &router,
-        post_json("/_shomei/api/auth/remote/start", json!({})),
-    )
-    .await;
-    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let late = send(&router, deploy("/deploy", &remote_token(&opened)).unwrap()).await;
+    assert_eq!(late.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[test]

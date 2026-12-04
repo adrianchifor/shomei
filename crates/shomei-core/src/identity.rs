@@ -80,6 +80,11 @@ impl IdentitySetup {
 }
 
 impl StaticIdentity {
+    /// The key's credential ID, as base64url.
+    pub fn credential_id(&self) -> &str {
+        &self.attestation.id
+    }
+
     /// Whether a gateway needs `allow_older_yubikey_5` to accept this key.
     pub fn needs_older_yubikey_5(&self) -> bool {
         crate::attested_by_older_root(&self.attestation)
