@@ -10,7 +10,7 @@ use std::{
 
 use axum::{
     Extension, Json,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
 };
@@ -24,6 +24,9 @@ use crate::auth::{ApiError, Grant, User};
 
 const TTL: Duration = Duration::from_secs(300);
 const CHECK_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+/// How long an answer about a link that does not exist is held back, to slow
+/// down anyone trying codes.
+const UNKNOWN_DELAY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 3000 });
 const UNKNOWN: ApiError = ApiError(
     StatusCode::NOT_FOUND,
     "this approval link has expired or was already used",
@@ -157,6 +160,14 @@ impl Remotes {
     }
 }
 
+/// Holds back the answer when `result` is that the link is unknown.
+pub(super) async fn slow_unknown<T>(result: Result<T, ApiError>) -> Result<T, ApiError> {
+    if matches!(&result, Err(error) if error.0 == StatusCode::NOT_FOUND) {
+        tokio::time::sleep(UNKNOWN_DELAY).await;
+    }
+    result
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Start {
@@ -219,6 +230,10 @@ pub(super) async fn check(
     State(app): State<Arc<App>>,
     Json(body): Json<Link>,
 ) -> Result<Response, ApiError> {
+    slow_unknown(describe(&app, &body)).await
+}
+
+fn describe(app: &App, body: &Link) -> Result<Response, ApiError> {
     let pending = app.remotes.lock()?;
     let entry = pending.get(&body.approval).ok_or(UNKNOWN)?;
     let (site, request) = match &entry.grant {
@@ -258,22 +273,30 @@ pub(super) async fn status(
     if from_browser(&headers) {
         return Err(CLI_ONLY);
     }
-    let pending = app.remotes.lock()?;
-    let approved = Remotes::find(&pending, &body.approval, &body.secret)?
-        .approved
-        .is_some();
+    let approved = || -> Result<bool, ApiError> {
+        let pending = app.remotes.lock()?;
+        let entry = Remotes::find(&pending, &body.approval, &body.secret)?;
+        Ok(entry.approved.is_some())
+    };
+    let approved = slow_unknown(approved()).await?;
     Ok(Json(serde_json::json!({ "approved": approved })).into_response())
 }
 
 pub(super) async fn page(
     State(app): State<Arc<App>>,
     Extension(RequestHost(host)): Extension<RequestHost>,
-    uri: axum::http::Uri,
-) -> Response {
+    Path(code): Path<String>,
+) -> Result<Response, ApiError> {
     if host != app.canonical {
-        return Redirect::to(&format!("{}{}", app.origin, uri.path())).into_response();
+        let link = format!("{}{PREFIX}/approve/{code}", app.origin);
+        return Ok(Redirect::to(&link).into_response());
     }
-    Html(app.ui.approve_html.clone()).into_response()
+    let known = || -> Result<(), ApiError> {
+        let pending = app.remotes.lock()?;
+        pending.get(&code).map(drop).ok_or(UNKNOWN)
+    };
+    slow_unknown(known()).await?;
+    Ok(Html(app.ui.approve_html.clone()).into_response())
 }
 
 pub(super) async fn script(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {

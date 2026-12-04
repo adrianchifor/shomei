@@ -947,6 +947,9 @@ async fn login_start(
     headers: HeaderMap,
     Json(mut body): Json<LoginStart>,
 ) -> Result<impl IntoResponse, ApiError> {
+    if let Some(code) = &body.remote_approval {
+        remote::slow_unknown(app.remotes.awaiting(code)).await?;
+    }
     auth_work(app, move |app| {
         let peer = peer.challenge_key();
         app.auth.check_challenge_capacity(peer)?;

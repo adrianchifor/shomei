@@ -2302,7 +2302,18 @@ async fn an_approval_given_on_another_device_is_spent_like_a_signature() {
         json_body(send(&router, poll(&opened["secret"])).await).await,
         json!({ "approved": false })
     );
+    let asked = std::time::Instant::now();
     assert_eq!(status(poll(&json!("guess"))).await, StatusCode::NOT_FOUND);
+    let missing = request("/_shomei/approve/missing")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(status(missing).await, StatusCode::NOT_FOUND);
+    let unknown = from_gateway_page(post_json(
+        "/_shomei/api/auth/remote/check",
+        json!({ "approval": "missing" }),
+    ));
+    assert_eq!(status(unknown).await, StatusCode::NOT_FOUND);
+    assert!(asked.elapsed() >= Duration::from_millis(300));
     let token = remote_token(&opened);
     let early = spoofed("/").header(AUTHORIZATION, &token);
     assert_eq!(
