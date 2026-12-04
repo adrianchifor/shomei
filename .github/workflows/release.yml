@@ -52,7 +52,9 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      # Restores what build.yml saved on main and saves nothing: a cache saved
+      # by a tag run is readable from that tag alone.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cargo/registry
