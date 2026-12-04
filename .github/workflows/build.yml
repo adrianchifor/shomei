@@ -1,0 +1,100 @@
+name: Build main
+
+# Tests each commit on main and saves the compiled dependencies for the release
+# workflow. A cache saved by a tag run is readable from that tag alone, while
+# one saved from the default branch is readable from every tag. Keep the
+# runners, toolchain, cache key and cargo commands in step with release.yml,
+# or tag builds compile from scratch.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: '1.100.0'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-26.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-26
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Linux tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev libudev-dev linux-libc-dev pkg-config
+      - name: Install Rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            release-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-
+      - name: Test and build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo "+$RUST_TOOLCHAIN" test --release --locked --workspace --target "$TARGET"
+          cargo "+$RUST_TOOLCHAIN" build --release --locked --workspace --target "$TARGET"
+
+  # Saves the dependencies that the release workflow's crates job compiles when
+  # it verifies the SDK packages. That build uses the dev profile and resolves
+  # dependencies without Cargo.lock, so it shares nothing with the job above.
+  package:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Linux tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev libudev-dev linux-libc-dev pkg-config
+      - name: Install Rust
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: package-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('**/Cargo.toml') }}-${{ github.sha }}
+          restore-keys: |
+            package-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('**/Cargo.toml') }}-
+            package-${{ env.RUST_TOOLCHAIN }}-
+      - name: Package and verify the SDK
+        run: |
+          # As the crates job does, without the release version.
+          rm Cargo.lock
+          cargo "+$RUST_TOOLCHAIN" publish --dry-run --allow-dirty -p shomei-core -p shomei-client
