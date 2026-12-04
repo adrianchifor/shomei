@@ -60,6 +60,7 @@ async fn http_forward_requires_signed_approvals_or_scoped_sessions() {
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
         limits: Default::default(),
+        ui: Default::default(),
     };
     let (auth, signer) = test_auth(
         &config.origin,
@@ -348,6 +349,7 @@ async fn selective_paths_require_fresh_approval_and_other_paths_are_public() {
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
         limits: Default::default(),
+        ui: Default::default(),
     };
     let (auth, signer) = test_auth(
         &config.origin,
@@ -1260,6 +1262,7 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
             socket,
             ttl_seconds: 300,
         }),
+        ui: Default::default(),
         limits: crate::config::Limits {
             pending_per_ip: 1,
             ..Default::default()
@@ -1479,6 +1482,7 @@ async fn tailscale_approval_rejects_the_gateway_and_bounds_api_calls() {
             ttl_seconds: 300,
         }),
         limits: Default::default(),
+        ui: Default::default(),
     };
     let (auth, signer) = test_auth(
         &config.origin,
@@ -1613,6 +1617,7 @@ async fn approves_one_request(u2f: bool) {
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
         limits: Default::default(),
+        ui: Default::default(),
     };
     let (auth, signer) = test_auth(
         &config.origin,

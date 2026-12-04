@@ -79,6 +79,7 @@ async fn http_load(identity: &Identity, roots: RootCertStore, dir: &std::path::P
         session_ttl_seconds: 600,
         tcp: Default::default(),
         tailscale_ssh: None,
+        ui: Default::default(),
         // Every client connects from loopback.
         limits: crate::config::Limits {
             per_ip_percent: 100,

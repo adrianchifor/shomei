@@ -7,10 +7,17 @@
 }
 
 :root {
+  --background: #202022;
+  --glow: #28282b;
+  --text: #eae8e5;
+  --muted: #c5c0bb;
+  --link: #b4afab;
+  --rule: #716b69;
+  --hover: #f6f4f2;
   color-scheme: dark;
   font-family: Geist, system-ui, sans-serif;
-  background: #202022;
-  color: #eae8e5;
+  background: var(--background);
+  color: var(--text);
 }
 
 body {
@@ -18,7 +25,7 @@ body {
   margin: 0;
   display: grid;
   place-items: center;
-  background: radial-gradient(ellipse at 50% 40%, #28282b 0%, #202022 72%);
+  background: radial-gradient(ellipse at 50% 40%, var(--glow) 0%, var(--background) 72%);
 }
 
 main {
@@ -47,15 +54,15 @@ h1 {
   display: block;
   margin: 1rem 0 0;
   line-height: 1.5;
-  color: #c5c0bb;
+  color: var(--muted);
 }
 
 .source {
   display: inline-block;
   margin-top: 2.5rem;
-  color: #b4afab;
+  color: var(--link);
   font-size: 0.875rem;
-  text-decoration-color: #716b69;
+  text-decoration-color: var(--rule);
   text-underline-offset: 0.22em;
 }
 
@@ -64,7 +71,7 @@ h1 {
   margin-left: 0.16em;
 }
 
-.source:hover { color: #f6f4f2; }
+.source:hover { color: var(--hover); }
 
 :focus-visible {
   outline: 2px solid #ee9288;

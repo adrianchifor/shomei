@@ -5,9 +5,15 @@
 }
 
 body, dialog {
+  --shomei-background: #242426;
+  --shomei-text: #eeece8;
+  --shomei-muted: #c0b9b5;
+  --shomei-border: #585456;
+  --shomei-button: #383436;
+  --shomei-verify: #633b36;
   color-scheme: dark;
-  background: #242426;
-  color: #eeece8;
+  background: var(--shomei-background);
+  color: var(--shomei-text);
   font: 15px/1.5 Shomei Geist, system-ui, sans-serif;
 }
 
@@ -27,14 +33,14 @@ dialog, main {
 }
 
 dialog {
-  border: 1px solid #585456;
+  border: 1px solid var(--shomei-border);
   border-radius: .8rem;
 }
 
 dialog::backdrop { background: rgb(15 14 15 / .65); }
 h1, h2 { margin: .65rem 0 .5rem; font-size: 1.35rem; }
 p { margin: .55rem 0; overflow-wrap: anywhere; }
-[data-shomei-request] { color: #c0b9b5; max-height: 40vh; overflow-y: auto; }
+[data-shomei-request] { color: var(--shomei-muted); max-height: 40vh; overflow-y: auto; }
 .controls { display: flex; justify-content: center; gap: .5rem; }
 
 button {
@@ -42,13 +48,13 @@ button {
   border: 1px solid #aa726c;
   border-radius: .45rem;
   padding: .45rem .7rem;
-  background: #383436;
+  background: var(--shomei-button);
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
 
-[data-shomei-verify] { background: #633b36; }
+[data-shomei-verify] { background: var(--shomei-verify); }
 button:focus-visible { outline: 2px solid #f6a499; outline-offset: 3px; }
 button:disabled { opacity: .65; }
 button[hidden] { display: none; }

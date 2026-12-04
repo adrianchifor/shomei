@@ -6,6 +6,7 @@ use std::{
 
 use axum::{
     Extension, Json,
+    body::Bytes,
     extract::{Request, State},
     http::{
         HeaderMap, HeaderValue, Method, StatusCode,
@@ -373,30 +374,33 @@ pub(super) async fn check(
     })))
 }
 
-pub(super) async fn script(headers: HeaderMap) -> Response {
+pub(super) async fn script(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     super::asset(
+        &app.ui,
         &headers,
         "text/javascript; charset=utf-8",
         super::REVALIDATE,
-        include_bytes!("../../../../assets/approval.js"),
+        Bytes::from_static(include_bytes!("../../../../assets/approval.js")),
     )
 }
 
-pub(super) async fn stylesheet(headers: HeaderMap) -> Response {
+pub(super) async fn stylesheet(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     super::asset(
+        &app.ui,
         &headers,
         "text/css; charset=utf-8",
         super::REVALIDATE,
-        include_bytes!("../../../../assets/approval.css"),
+        app.ui.approval_css.clone(),
     )
 }
 
-pub(super) async fn dialog(headers: HeaderMap) -> Response {
+pub(super) async fn dialog(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     super::asset(
+        &app.ui,
         &headers,
         "text/html; charset=utf-8",
         super::REVALIDATE,
-        include_bytes!("../../../../assets/approval.html"),
+        Bytes::from_static(include_bytes!("../../../../assets/approval.html")),
     )
 }
 

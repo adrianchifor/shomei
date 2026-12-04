@@ -132,6 +132,7 @@ async fn gateway(upstream: Router, limits: Limits) -> Gateway {
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
         limits,
+        ui: Default::default(),
     };
     let (auth, _) = test_auth(
         &config.origin,
