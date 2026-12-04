@@ -2385,6 +2385,14 @@ async fn a_remote_approval_covers_protected_paths_and_single_requests() {
     ));
     let details = json_body(send(&router, details).await).await;
     assert_eq!(details["request"], "POST /deploy?env=prod");
+    // Asking again takes the place of the request before it.
+    let replaced = opened;
+    let opened = open(bound.clone()).await;
+    let stale = from_gateway_page(post_json(
+        "/_shomei/api/auth/remote/check",
+        json!({ "approval": replaced["approval"] }),
+    ));
+    assert_eq!(send(&router, stale).await.status(), StatusCode::NOT_FOUND);
     approve_link(&router, &signer, &opened["approval"], 1).await;
     let other = send(
         &router,

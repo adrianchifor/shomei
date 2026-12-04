@@ -35,8 +35,10 @@ const UNKNOWN: ApiError = ApiError(
 struct Pending {
     secret: String,
     grant: Grant,
-    /// The key of the command line that asked. Only its holder can approve.
+    /// The key of the command line that asked. Only its holder can approve,
+    /// and a holder has one approval waiting at a time.
     key: CredentialID,
+    holder: String,
     peer: IpAddr,
     check: String,
     deadline: Instant,
@@ -69,6 +71,7 @@ impl Remotes {
         &self,
         grant: Grant,
         key: CredentialID,
+        holder: String,
         peer: IpAddr,
     ) -> Result<(String, String, String), ApiError> {
         let mut seed = [0; 72];
@@ -84,6 +87,9 @@ impl Remotes {
             seed[68..].iter().map(letter).collect::<String>()
         );
         let mut pending = self.lock()?;
+        // A new request takes the place of the holder's last one, which may
+        // have been lost or sent to the wrong person.
+        pending.retain(|_, entry| entry.holder != holder);
         let held = pending.values().filter(|entry| entry.peer == peer).count();
         if pending.len() >= self.limit || held >= self.per_ip {
             return Err(ApiError(
@@ -97,6 +103,7 @@ impl Remotes {
                 secret: secret.clone(),
                 grant,
                 key,
+                holder,
                 peer,
                 check: check.clone(),
                 deadline: Instant::now() + TTL,
@@ -185,14 +192,11 @@ pub(super) async fn start(
     if from_browser(&headers) {
         return Err(CLI_ONLY);
     }
-    let key = URL_SAFE_NO_PAD
-        .decode(&body.credential)
-        .ok()
-        .filter(|key| app.auth.enrolled(key))
-        .ok_or(ApiError(
-            StatusCode::FORBIDDEN,
-            "the YubiKey of this command line is not enrolled",
-        ))?;
+    let key: CredentialID = URL_SAFE_NO_PAD.decode(&body.credential).unwrap_or_default();
+    let holder = app.auth.holder(&key).ok_or(ApiError(
+        StatusCode::FORBIDDEN,
+        "the YubiKey of this command line is not enrolled",
+    ))?;
     let grant = match &body.http_destination {
         Some(url) => reverse_grant(&app, url, body.http_method)?.ok_or(ApiError(
             StatusCode::BAD_REQUEST,
@@ -209,7 +213,7 @@ pub(super) async fn start(
         }
         None => Grant::Http,
     };
-    let (code, secret, check) = app.remotes.open(grant, key, peer.challenge_key())?;
+    let (code, secret, check) = app.remotes.open(grant, key, holder, peer.challenge_key())?;
     Ok(Json(serde_json::json!({
         "url": format!("{}{PREFIX}/approve/{code}", app.origin),
         "approval": code,

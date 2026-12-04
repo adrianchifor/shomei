@@ -231,7 +231,7 @@ fn reloads_identities_and_consumes_single_use_challenges() {
     ));
 
     let hers = CredentialID::from(shomei_core::testing::hash(alice.der_bytes()).to_vec());
-    assert!(auth.enrolled(&hers));
+    assert!(auth.holder(&hers).is_some());
     let challenge = auth
         .start_login_with(Grant::Http, peer, Some(&hers))
         .unwrap();
@@ -248,7 +248,7 @@ fn reloads_identities_and_consumes_single_use_challenges() {
         Ok((Grant::Http, 0, None))
     ));
     let nobody = CredentialID::from(vec![0; 32]);
-    assert!(!auth.enrolled(&nobody));
+    assert!(auth.holder(&nobody).is_none());
     assert!(
         auth.start_login_with(Grant::Http, peer, Some(&nobody))
             .is_err()
@@ -362,6 +362,9 @@ fn a_challenge_for_a_key_s_holder_takes_any_key_of_that_user() {
         challenge.options.public_key.allow_credentials.len()
     };
 
+    assert_eq!(auth.holder(&id(desk)), auth.holder(&id(phone)));
+    assert_ne!(auth.holder(&id(desk)), auth.holder(&id(other)));
+    assert_ne!(auth.holder(&id(unnamed)), auth.holder(&id(other)));
     assert_eq!(allowed(desk), 2);
     assert!(answers(desk, phone, 1));
     assert!(answers(phone, desk, 1));

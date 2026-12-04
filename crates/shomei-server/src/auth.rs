@@ -339,10 +339,15 @@ impl Auth {
         self.start_login_with(grant, peer, None)
     }
 
-    pub fn enrolled(&self, key: &CredentialID) -> bool {
-        self.devices
-            .read()
-            .is_ok_and(|devices| devices.contains_key(key))
+    /// Who holds the enrolled `key`: the user its entry names, or the key
+    /// itself when it names no one.
+    pub fn holder(&self, key: &CredentialID) -> Option<String> {
+        let devices = self.devices.read().ok()?;
+        let device = devices.get(key)?;
+        Some(match &device.user {
+            Some(user) => format!("user {user}"),
+            None => format!("key {}", B64.encode(key)),
+        })
     }
 
     /// Starts a challenge that only the `holder` of a key can answer: with
