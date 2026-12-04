@@ -74,6 +74,7 @@ async fn http_load(identity: &Identity, roots: RootCertStore, dir: &std::path::P
         protected_session_ttl_seconds: 0,
         user_header: None,
         user_headers: Default::default(),
+        user_headers_file: None,
         session_ttl_seconds: 600,
         tcp: Default::default(),
         tailscale_ssh: None,

@@ -169,6 +169,7 @@ fn state_with_auth(
             protected_session_ttl_seconds: None,
             user_header: config.user_header,
             user_headers: config.user_headers,
+            user_headers_file: config.user_headers_file,
         });
     }
     sites.sort_by_key(|site| site.hostname.is_some());
@@ -177,7 +178,18 @@ fn state_with_auth(
         let protected_session_ttl_seconds = site
             .protected_session_ttl_seconds
             .unwrap_or(config.protected_session_ttl_seconds);
-        let user_headers = UserHeaders::parse(site.user_header.as_deref(), &site.user_headers)?;
+        let user_headers = UserHeaders::parse(
+            site.user_header.as_deref(),
+            &site.user_headers,
+            site.user_headers_file.as_deref(),
+        )?;
+        if let Some(headers) = &user_headers {
+            // The file must be there and valid for the gateway to start.
+            if let Some(path) = headers.file().filter(|path| !path.exists()) {
+                anyhow::bail!("missing user headers file {}", path.display());
+            }
+            headers.reload()?;
+        }
         if let Some(host) = site.hostname {
             let host = Endpoint::parse(&host, port)?;
             hosts.insert(host.clone());
@@ -299,6 +311,23 @@ fn state_with_auth(
         https_tunnels: connections.with_slots(config.limits.https_connections),
         connections,
     }))
+}
+
+impl App {
+    /// The user header tables that are read from a file, each one once.
+    pub(crate) fn user_header_files(&self) -> Vec<UserHeaders> {
+        let mut files: Vec<UserHeaders> = Vec::new();
+        for headers in self
+            .upstreams
+            .values()
+            .filter_map(|site| site.user_headers.as_ref())
+        {
+            if headers.file().is_some() && !files.iter().any(|known| known.same_table(headers)) {
+                files.push(headers.clone());
+            }
+        }
+        files
+    }
 }
 
 fn routes(state: Arc<App>) -> Router {

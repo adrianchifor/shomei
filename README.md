@@ -73,7 +73,7 @@ Save the example configuration as `local/config/shomei.toml`, set your origin an
 | `hostnames` | Additional reverse hostnames or IPs for the default upstream. |
 | `[[http_upstreams]]` | Reverse sites with a public `hostname` and a private `upstream`. |
 | `protected_paths` | Require approval for selected reverse-proxy paths and leave others public. |
-| `user_header`, `[user_headers]` | Tell the upstream who approved a request. [Details](#tell-the-upstream-who-approved) |
+| `user_header`, `[user_headers]`, `user_headers_file` | Tell the upstream who approved a request. [Details](#tell-the-upstream-who-approved) |
 | `protected_session_ttl_seconds` | Default session lifetime for protected paths. Defaults to `0` for one approval per request. |
 | `tcp.upstream` | Fixed TCP host and port. Set `tcp.ssh_host` to the alias used by `shomei ssh`. |
 | `[tcp_upstreams]` | Named reverse TCP targets keyed by client-facing host and port. |
@@ -128,6 +128,15 @@ user_header = "X-Forwarded-User"
 [user_headers."alice@example.com"]
 X-Forwarded-Roles = "admin,deploy"
 ```
+
+To change a user's headers without a restart, which would end every session, keep them in a file and name it in `user_headers_file` in place of `[user_headers]`. The file holds one table per user.
+
+```toml
+["alice@example.com"]
+X-Forwarded-Roles = "admin,deploy"
+```
+
+The gateway reloads the file when it changes, and the new headers apply to sessions that are already open. A file that fails to parse is logged and the last valid one stays in effect. Deleting the file removes every user's extra headers. The file must exist when the gateway starts.
 
 The gateway removes these headers from every incoming request before it sets them, so a client cannot claim to be someone. A request nobody approved, such as one to a public path beside `protected_paths`, reaches the upstream without them, and so does a request approved with a key whose entry names no one. Omit `protected_paths` when the application needs the user on every request. Changing the user of a key ends its sessions. The application must accept these headers from the gateway only, so keep its listener private.
 

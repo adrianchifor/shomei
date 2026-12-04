@@ -54,6 +54,7 @@ async fn http_forward_requires_signed_approvals_or_scoped_sessions() {
         protected_session_ttl_seconds: 0,
         user_header: None,
         user_headers: Default::default(),
+        user_headers_file: None,
         session_ttl_seconds: 60,
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
@@ -340,6 +341,7 @@ async fn selective_paths_require_fresh_approval_and_other_paths_are_public() {
         protected_session_ttl_seconds: 0,
         user_header: None,
         user_headers: Default::default(),
+        user_headers_file: None,
         session_ttl_seconds: 60,
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
@@ -1244,6 +1246,7 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
         protected_session_ttl_seconds: 0,
         user_header: None,
         user_headers: Default::default(),
+        user_headers_file: None,
         session_ttl_seconds: 60,
         tcp: TcpConfig::default(),
         tailscale_ssh: Some(TailscaleSshConfig {
@@ -1460,6 +1463,7 @@ async fn tailscale_approval_rejects_the_gateway_and_bounds_api_calls() {
         protected_session_ttl_seconds: 0,
         user_header: None,
         user_headers: Default::default(),
+        user_headers_file: None,
         session_ttl_seconds: 60,
         tcp: TcpConfig::default(),
         tailscale_ssh: Some(TailscaleSshConfig {
@@ -1599,6 +1603,7 @@ async fn approves_one_request(u2f: bool) {
         protected_session_ttl_seconds: 0,
         user_header: None,
         user_headers: Default::default(),
+        user_headers_file: None,
         session_ttl_seconds: 60,
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
@@ -1988,6 +1993,12 @@ async fn identity_gateway(
     let dir = tempfile::tempdir().unwrap();
     let identities = dir.path().join("identities");
     let file = dir.path().join("shomei.toml");
+    // A site that reads its roles from a file has no table of its own.
+    let roles = if site.contains("user_headers_file") {
+        ""
+    } else {
+        "[user_headers.\"alice@example.test\"]\nX-Roles = \"admin,user\""
+    };
     let config = format!(
         r#"
         origin = "https://localhost:8443"
@@ -1998,8 +2009,7 @@ async fn identity_gateway(
         http_upstream = "http://{}"
         user_header = "X-User"
         {site}
-        [user_headers."alice@example.test"]
-        X-Roles = "admin,user"
+        {roles}
     "#,
         dir.path(),
         upstream.local_addr().unwrap()
@@ -2142,6 +2152,54 @@ async fn a_protected_path_names_its_approver_and_a_public_path_names_no_one() {
     assert_eq!(seen(public).await, "-|-");
 }
 
+#[tokio::test]
+async fn user_headers_follow_their_file_without_a_restart() {
+    let roles_dir = tempfile::tempdir().unwrap();
+    let roles = roles_dir.path().join("roles.toml");
+    let write = |contents: &str| std::fs::write(&roles, contents).unwrap();
+    write("[\"alice@example.test\"]\nX-Roles = \"user\"\n");
+    let site = format!("user_headers_file = {roles:?}");
+    let (state, router, signer, identities, _dir) = identity_gateway(&site).await;
+    name_key(&state, &identities, Some("alice@example.test"));
+    let tables = state.user_header_files();
+    assert_eq!(tables.len(), 1);
+    let table = &tables[0];
+
+    let assertion = sign_in(&router, &signer, 1).await;
+    let signed = spoofed("/").header(AUTHORIZATION, assertion);
+    let signed = send(&router, signed.body(Body::empty()).unwrap()).await;
+    let session = shomei_cookie(&signed);
+    assert_eq!(seen(signed).await, "alice@example.test|user");
+    let as_alice = async || {
+        let request = spoofed("/").header(COOKIE, &session);
+        seen(send(&router, request.body(Body::empty()).unwrap()).await).await
+    };
+
+    // New roles reach a session that is already open.
+    assert!(!table.reload().unwrap());
+    write("[\"alice@example.test\"]\nX-Roles = \"admin,user\"\n");
+    assert!(table.reload().unwrap());
+    assert_eq!(as_alice().await, "alice@example.test|admin,user");
+
+    // A file that does not parse, or that takes a reserved header, changes nothing.
+    for broken in [
+        "[\"alice@example.test\"\n",
+        "[\"alice@example.test\"]\nCookie = \"a=b\"\n",
+    ] {
+        write(broken);
+        assert!(table.reload().is_err());
+        assert_eq!(as_alice().await, "alice@example.test|admin,user");
+    }
+
+    // A header that leaves the file is still not the client's to set.
+    write("[\"bob@example.test\"]\nX-Other = \"1\"\n");
+    assert!(table.reload().unwrap());
+    assert_eq!(as_alice().await, "alice@example.test|-");
+    std::fs::remove_file(&roles).unwrap();
+    assert!(table.reload().unwrap());
+    assert_eq!(as_alice().await, "alice@example.test|-");
+}
+
 #[test]
 fn user_headers_cannot_take_over_headers_the_gateway_owns() {
     let load = |settings: &str| {
@@ -2171,7 +2229,16 @@ fn user_headers_cannot_take_over_headers_the_gateway_owns() {
         load(&roles("alice@example.test", "X-Forwarded-Roles")),
         Ok(())
     );
+    let both = format!(
+        "user_headers_file = \"roles.toml\"\n{}",
+        roles("alice", "X-Roles")
+    );
     for (settings, error) in [
+        (both, "not both"),
+        (
+            "user_headers_file = \"roles.toml\"".to_owned(),
+            "require user_header",
+        ),
         ("user_header = \"Cookie\"".to_owned(), "is reserved"),
         (
             "user_header = \"X-Forwarded-Host\"".to_owned(),
@@ -2189,7 +2256,7 @@ fn user_headers_cannot_take_over_headers_the_gateway_owns() {
         (roles("alice example", "X-Roles"), "invalid user name"),
         (
             "[user_headers.alice]\nX-Roles = \"admin\"".to_owned(),
-            "requires user_header",
+            "require user_header",
         ),
     ] {
         let refused = load(&settings).unwrap_err();

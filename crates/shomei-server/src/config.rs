@@ -1,8 +1,10 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
+    io::Read,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
+    sync::{Arc, RwLock},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -43,6 +45,7 @@ pub struct Config {
     pub user_header: Option<String>,
     #[serde(default)]
     pub user_headers: UserHeaderTable,
+    pub user_headers_file: Option<PathBuf>,
     #[serde(default = "session_ttl")]
     pub session_ttl_seconds: u64,
     #[serde(default)]
@@ -62,73 +65,107 @@ pub struct HttpUpstreamConfig {
     pub user_header: Option<String>,
     #[serde(default)]
     pub user_headers: UserHeaderTable,
+    pub user_headers_file: Option<PathBuf>,
 }
 
 /// `user_headers` as written: user name, then header name, then its value.
 pub type UserHeaderTable = BTreeMap<String, BTreeMap<String, String>>;
 
+const MAX_USER_HEADERS_BYTES: u64 = 1024 * 1024;
+
 /// The request headers that tell an upstream who approved a request.
 #[derive(Clone)]
 pub struct UserHeaders {
     user: HeaderName,
+    file: Option<PathBuf>,
+    table: Arc<RwLock<UserHeaderValues>>,
+}
+
+/// What `user_headers` or the file at `user_headers_file` last said.
+#[derive(Default)]
+struct UserHeaderValues {
     extra: HashMap<String, Vec<(HeaderName, HeaderValue)>>,
+    /// Every header name the table has held since the gateway started. They
+    /// are removed from incoming requests, so a name that leaves the file
+    /// does not become one a client can set.
     names: Vec<HeaderName>,
+    digest: Option<[u8; 32]>,
+}
+
+fn user_header_name(name: &str) -> Result<HeaderName> {
+    let header: HeaderName = name
+        .parse()
+        .ok()
+        .with_context(|| format!("invalid user header name {name:?}"))?;
+    // The gateway or the HTTP connection gives these their meaning.
+    ensure!(
+        ![
+            "authorization",
+            "connection",
+            "content-length",
+            "cookie",
+            "forwarded",
+            "host",
+            "keep-alive",
+            "proxy-authorization",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            crate::http::approval::HEADER,
+        ]
+        .contains(&header.as_str()),
+        "user header {name:?} is reserved"
+    );
+    Ok(header)
 }
 
 impl UserHeaders {
-    /// `user_header` carries the user's name, and `user_headers` adds more
-    /// for the users it lists.
+    /// `user_header` carries the user's name. `user_headers` adds more for the
+    /// users it lists, or the file at `user_headers_file` does once
+    /// [`reload`](Self::reload) has read it.
     pub fn parse(
         user_header: Option<&str>,
         user_headers: &UserHeaderTable,
+        user_headers_file: Option<&Path>,
     ) -> Result<Option<Self>> {
         let Some(user_header) = user_header else {
-            ensure!(user_headers.is_empty(), "user_headers requires user_header");
+            ensure!(
+                user_headers.is_empty() && user_headers_file.is_none(),
+                "user_headers and user_headers_file require user_header"
+            );
             return Ok(None);
         };
-        let name = |name: &str| -> Result<HeaderName> {
-            let header: HeaderName = name
-                .parse()
-                .ok()
-                .with_context(|| format!("invalid user header name {name:?}"))?;
-            // The gateway or the HTTP connection gives these their meaning.
-            ensure!(
-                ![
-                    "authorization",
-                    "connection",
-                    "content-length",
-                    "cookie",
-                    "forwarded",
-                    "host",
-                    "keep-alive",
-                    "proxy-authorization",
-                    "te",
-                    "trailer",
-                    "transfer-encoding",
-                    "upgrade",
-                    "x-forwarded-host",
-                    "x-forwarded-proto",
-                    crate::http::approval::HEADER,
-                ]
-                .contains(&header.as_str()),
-                "user header {name:?} is reserved"
-            );
-            Ok(header)
+        ensure!(
+            user_headers.is_empty() || user_headers_file.is_none(),
+            "set user_headers or user_headers_file, not both"
+        );
+        let headers = Self {
+            user: user_header_name(user_header)?,
+            file: user_headers_file.map(Path::to_owned),
+            table: Arc::default(),
         };
-        let user = name(user_header)?;
-        let mut names = vec![user.clone()];
+        headers.replace(user_headers, None)?;
+        Ok(Some(headers))
+    }
+
+    fn replace(&self, entries: &UserHeaderTable, digest: Option<[u8; 32]>) -> Result<()> {
         let mut extra = HashMap::new();
-        for (person, headers) in user_headers {
+        let mut names = Vec::new();
+        for (person, headers) in entries {
             ensure!(
                 shomei_core::is_user_name(person),
-                "invalid user name {person:?} in user_headers"
+                "invalid user name {person:?} in user headers"
             );
             let mut values = Vec::new();
             for (header, value) in headers {
-                let header = name(header)?;
+                let header = user_header_name(header)?;
                 ensure!(
-                    header != user,
-                    "user_headers cannot set the user header {user_header:?}"
+                    header != self.user,
+                    "user headers cannot set the user header {}",
+                    self.user
                 );
                 let value = HeaderValue::from_str(value)
                     .ok()
@@ -141,13 +178,76 @@ impl UserHeaders {
             }
             extra.insert(person.clone(), values);
         }
-        Ok(Some(Self { user, extra, names }))
+        let mut table = self
+            .table
+            .write()
+            .map_err(|_| anyhow::anyhow!("user header table poisoned"))?;
+        table.extra = extra;
+        for name in names {
+            if !table.names.contains(&name) {
+                table.names.push(name);
+            }
+        }
+        table.digest = digest;
+        Ok(())
+    }
+
+    /// The file this table is read from, if it has one.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    /// Whether `other` is this same table, as the aliases of one site share.
+    pub fn same_table(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.table, &other.table)
+    }
+
+    /// Reads `user_headers_file` again if it changed, and reports whether it
+    /// had. An invalid file is an error and leaves the last table in place. A
+    /// missing file empties the table, as its operator removed every entry.
+    pub fn reload(&self) -> Result<bool> {
+        let Some(path) = &self.file else {
+            return Ok(false);
+        };
+        let mut contents = String::new();
+        match fs::File::open(path) {
+            Ok(file) => {
+                file.take(MAX_USER_HEADERS_BYTES + 1)
+                    .read_to_string(&mut contents)
+                    .with_context(|| format!("read user headers file {}", path.display()))?;
+                ensure!(
+                    contents.len() as u64 <= MAX_USER_HEADERS_BYTES,
+                    "user headers file exceeds size limit"
+                );
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("open user headers file {}", path.display()));
+            }
+        }
+        let digest = shomei_core::sha256(contents.as_bytes());
+        let current = self
+            .table
+            .read()
+            .map_err(|_| anyhow::anyhow!("user header table poisoned"))?
+            .digest;
+        if current == Some(digest) {
+            return Ok(false);
+        }
+        let entries: UserHeaderTable = toml::from_str(&contents)
+            .with_context(|| format!("parse user headers file {}", path.display()))?;
+        self.replace(&entries, Some(digest))?;
+        Ok(true)
     }
 
     /// Replaces whatever the client sent in these headers with the identity
     /// of `user`, or with nothing for a request nobody approved.
     pub fn apply(&self, headers: &mut axum::http::HeaderMap, user: Option<&str>) {
-        for name in &self.names {
+        headers.remove(&self.user);
+        // A poisoned table names no one, and still drops what the client sent.
+        let table = self.table.read().unwrap_or_else(|table| table.into_inner());
+        for name in &table.names {
             headers.remove(name);
         }
         let Some(user) = user else {
@@ -156,7 +256,7 @@ impl UserHeaders {
         if let Ok(value) = HeaderValue::from_str(user) {
             headers.insert(self.user.clone(), value);
         }
-        for (name, value) in self.extra.get(user).into_iter().flatten() {
+        for (name, value) in table.extra.get(user).into_iter().flatten() {
             headers.insert(name.clone(), value.clone());
         }
     }
@@ -343,7 +443,11 @@ impl Config {
             config.http_upstream.is_some() || config.user_header.is_none(),
             "user_header requires an HTTP upstream"
         );
-        UserHeaders::parse(config.user_header.as_deref(), &config.user_headers)?;
+        UserHeaders::parse(
+            config.user_header.as_deref(),
+            &config.user_headers,
+            config.user_headers_file.as_deref(),
+        )?;
         ensure!(
             !config.forwarding || !config.scopes.is_empty(),
             "forwarding requires at least one destination scope"
@@ -387,7 +491,11 @@ impl Config {
                 site.protected_session_ttl_seconds
                     .unwrap_or(config.protected_session_ttl_seconds),
             )?;
-            UserHeaders::parse(site.user_header.as_deref(), &site.user_headers)?;
+            UserHeaders::parse(
+                site.user_header.as_deref(),
+                &site.user_headers,
+                site.user_headers_file.as_deref(),
+            )?;
         }
         if has_default {
             ensure!(
