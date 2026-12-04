@@ -1,0 +1,201 @@
+mod u2f;
+
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use tokio::{task::block_in_place, time::timeout};
+use url::Url;
+use webauthn_authenticator_rs::{
+    WebauthnAuthenticator,
+    ctap2::CtapAuthenticator,
+    transport::Transport,
+    types::{CableRequestType, CableState, EnrollSampleStatus},
+    ui::UiCallback,
+    usb::{USBToken, USBTransport},
+};
+use webauthn_rs::prelude::{
+    CreationChallengeResponse, PublicKeyCredential, RegisterPublicKeyCredential,
+    RequestChallengeResponse,
+};
+use webauthn_rs_proto::UserVerificationPolicy;
+use zeroize::Zeroizing;
+
+use shomei_core::provisioning_model;
+
+const CONNECT_FIDO2: &str =
+    "connect a supported YubiKey 5 over USB with FIDO2 enabled and check USB device permissions";
+
+/// The kind of key waiting for a touch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyModel {
+    /// A YubiKey 5 using FIDO2 with a PIN.
+    YubiKey5,
+    /// A YubiKey 4 using U2F, touch only.
+    YubiKey4,
+}
+
+/// How the SDK reaches the person holding the YubiKey. The CLI implements it
+/// on the terminal; a service can route the calls to its own interface.
+///
+/// The methods are called from blocking sections, so they may block.
+pub trait Prompt: fmt::Debug + Send + Sync {
+    /// Called before each approval with the gateway origin and a description
+    /// of what the touch will authorize.
+    fn approving(&self, origin: &str, purpose: &str) {
+        let _ = (origin, purpose);
+    }
+
+    /// The key's FIDO2 PIN, or `None` to cancel.
+    fn pin(&self) -> Option<Zeroizing<String>>;
+
+    /// A PIN for a key that has none yet. Only called when enrollment was
+    /// asked to set one.
+    fn new_pin(&self) -> Result<Zeroizing<String>>;
+
+    /// The key is waiting for a touch. Called at most once per operation.
+    fn touch(&self, model: KeyModel);
+}
+
+#[derive(Debug)]
+struct Ui {
+    prompt: Arc<dyn Prompt>,
+    touch_prompted: AtomicBool,
+}
+
+impl Ui {
+    fn new(prompt: &Arc<dyn Prompt>) -> Self {
+        Self {
+            prompt: prompt.clone(),
+            touch_prompted: AtomicBool::new(false),
+        }
+    }
+}
+
+impl UiCallback for Ui {
+    fn request_pin(&self) -> Option<String> {
+        self.prompt
+            .pin()
+            .filter(|pin| !pin.is_empty())
+            .map(|pin| pin.as_str().to_owned())
+    }
+
+    fn request_touch(&self) {
+        if !self.touch_prompted.swap(true, Ordering::Relaxed) {
+            self.prompt.touch(KeyModel::YubiKey5);
+        }
+    }
+
+    fn processing(&self) {}
+    fn fingerprint_enrollment_feedback(&self, _: u32, _: Option<EnrollSampleStatus>) {}
+    fn cable_qr_code(&self, _: CableRequestType, _: String) {}
+    fn dismiss_qr_code(&self) {}
+    fn cable_status_update(&self, _: CableState) {}
+}
+
+async fn usb_key(ui: &Ui) -> Result<Option<CtapAuthenticator<'_, USBToken, Ui>>> {
+    let transport = USBTransport::new()
+        .await
+        .context("initialize USB FIDO2 transport")?;
+    let tokens = transport
+        .tokens()
+        .await
+        .context("enumerate USB FIDO2 devices")?;
+    let mut key = None;
+    for token in tokens {
+        let Ok(Some(candidate)) =
+            timeout(Duration::from_secs(3), CtapAuthenticator::new(token, ui)).await
+        else {
+            continue;
+        };
+        if candidate.get_info().aaguid.is_some_and(provisioning_model) {
+            ensure!(key.is_none(), "connect only one supported YubiKey");
+            key = Some(candidate);
+        }
+    }
+    Ok(key)
+}
+
+pub(crate) async fn register(
+    origin: Url,
+    options: CreationChallengeResponse,
+    set_pin: bool,
+    u2f: bool,
+    prompt: &Arc<dyn Prompt>,
+) -> Result<RegisterPublicKeyCredential> {
+    if u2f {
+        return block_in_place(|| u2f::register(origin, options, prompt.as_ref()));
+    }
+    let ui = Ui::new(prompt);
+    let mut key = usb_key(&ui).await?.with_context(|| {
+        if origin.domain() == Some("localhost") {
+            format!("{CONNECT_FIDO2}. For a YubiKey 4 on localhost, run shomei init --u2f")
+        } else {
+            CONNECT_FIDO2.to_owned()
+        }
+    })?;
+    if key.get_info().get_option("clientPin") == Some(false) {
+        ensure!(
+            set_pin,
+            "this YubiKey has no FIDO2 PIN. Run init with --set-pin to create one"
+        );
+        let pin = block_in_place(|| prompt.new_pin())?;
+        key.set_new_pin(&pin)
+            .await
+            .context("set the YubiKey FIDO2 PIN")?;
+    }
+    let mut response = block_in_place(|| key.do_registration(origin, options))
+        .context("create and attest the YubiKey credential")?;
+    response.type_ = "public-key".into();
+    Ok(response)
+}
+
+pub(crate) async fn authenticate(
+    origin: Url,
+    mut options: RequestChallengeResponse,
+    prompt: &Arc<dyn Prompt>,
+) -> Result<PublicKeyCredential> {
+    if options.public_key.user_verification == UserVerificationPolicy::Discouraged_DO_NOT_USE {
+        ensure!(
+            origin.domain() == Some("localhost"),
+            "YubiKey 4 support requires localhost HTTPS"
+        );
+        return block_in_place(|| u2f::authenticate(origin, options, prompt.as_ref()));
+    }
+    ensure!(
+        matches!(
+            options.public_key.user_verification,
+            UserVerificationPolicy::Required | UserVerificationPolicy::Preferred
+        ),
+        "unexpected WebAuthn user verification policy"
+    );
+    let ui = Ui::new(prompt);
+    let key = usb_key(&ui).await?;
+    if key.is_none() && options.public_key.user_verification == UserVerificationPolicy::Preferred {
+        ensure!(
+            origin.domain() == Some("localhost"),
+            "YubiKey 4 support requires localhost HTTPS"
+        );
+        return block_in_place(|| u2f::authenticate(origin, options, prompt.as_ref()));
+    }
+    let mut key = key.context(CONNECT_FIDO2)?;
+    options.public_key.user_verification = UserVerificationPolicy::Required;
+    let response = block_in_place(|| key.do_authentication(origin, options))
+        .context("sign the gateway challenge with your YubiKey")?;
+    let flags = response
+        .response
+        .authenticator_data
+        .get(32)
+        .context("incomplete YubiKey response")?;
+    ensure!(
+        flags & 0x05 == 0x05,
+        "the YubiKey response requires presence and user verification"
+    );
+    Ok(response)
+}

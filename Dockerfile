@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends clang libclang-
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
-COPY src ./src
+COPY crates ./crates
 COPY assets ./assets
 RUN cargo build --locked --release
 
@@ -17,12 +17,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends libudev1 \
     && install -d -m 0700 -o 10001 -g 10001 /var/lib/shomei
 USER 10001:10001
 EXPOSE 8443 9443
-ENTRYPOINT ["/usr/local/bin/shomei"]
+ENTRYPOINT ["/usr/local/bin/shomei-server"]
 CMD ["/etc/shomei/shomei.toml"]
 
 FROM runtime AS release
 ARG TARGETARCH
+COPY --chmod=0755 dist/shomei-server-linux-${TARGETARCH} /usr/local/bin/shomei-server
 COPY --chmod=0755 dist/shomei-linux-${TARGETARCH} /usr/local/bin/shomei
 
 FROM runtime AS local
-COPY --from=build /build/target/release/shomei /usr/local/bin/shomei
+COPY --from=build /build/target/release/shomei-server /build/target/release/shomei /usr/local/bin/

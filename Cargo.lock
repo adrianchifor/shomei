@@ -2921,32 +2921,93 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
-name = "shomei"
+name = "shomei-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "rpassword",
+ "shomei-client",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "shomei-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "authenticator",
- "aws-lc-rs",
- "axum",
  "base64 0.23.1",
- "clap",
- "crypto-glue",
- "http-body",
  "http-body-util",
  "hyper",
  "hyper-rustls",
  "hyper-util",
- "miniz_oxide",
- "percent-encoding",
  "rcgen",
  "ring",
- "rpassword",
+ "rustls",
+ "serde",
+ "serde_cbor_2",
+ "serde_json",
+ "shomei-core",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "uuid",
+ "webauthn-authenticator-rs",
+ "webauthn-rs",
+ "webauthn-rs-proto",
+ "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "shomei-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "crypto-glue",
+ "hyper",
+ "miniz_oxide",
+ "rcgen",
+ "ring",
  "rustls",
  "serde",
  "serde_bytes",
  "serde_cbor_2",
  "serde_json",
- "subtle",
+ "url",
+ "webauthn-rs",
+ "webauthn-rs-proto",
+ "x509-parser",
+]
+
+[[package]]
+name = "shomei-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "axum",
+ "base64 0.23.1",
+ "clap",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "percent-encoding",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_cbor_2",
+ "serde_json",
+ "shomei-client",
+ "shomei-core",
  "tempfile",
  "time",
  "tokio",
@@ -2955,7 +3016,6 @@ dependencies = [
  "tower",
  "url",
  "uuid",
- "webauthn-authenticator-rs",
  "webauthn-rs",
  "webauthn-rs-proto",
  "webpki-roots",

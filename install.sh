@@ -1,10 +1,13 @@
 #!/bin/sh
+# Installs shomei, the Shomei CLI, from the latest release.
 set -eu
 
+binary=shomei
+
 case "$(uname -s)/$(uname -m)" in
-    Darwin/arm64) asset=shomei-macos-arm64 ;;
-    Linux/x86_64) asset=shomei-linux-amd64 ;;
-    Linux/aarch64|Linux/arm64) asset=shomei-linux-arm64 ;;
+    Darwin/arm64) asset=$binary-macos-arm64 ;;
+    Linux/x86_64) asset=$binary-linux-amd64 ;;
+    Linux/aarch64|Linux/arm64) asset=$binary-linux-arm64 ;;
     *) printf 'Unsupported Shomei platform\n' >&2; exit 1 ;;
 esac
 
@@ -46,5 +49,5 @@ else
 fi
 
 mkdir -p "$destination"
-install -m 0755 "$tmp/$asset" "$destination/shomei"
-printf 'Installed %s/shomei\n' "$destination"
+install -m 0755 "$tmp/$asset" "$destination/$binary"
+printf 'Installed %s/%s\n' "$destination" "$binary"

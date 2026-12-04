@@ -4,20 +4,28 @@ Use Shomei for HTTP authentication, forward HTTP/TCP access, an SSH relay, or di
 
 ## Set up the gateway
 
-1. Run the gateway from `ghcr.io/adrianchifor/shomei:latest` on Linux amd64 or arm64. Set `SHOMEI_IMAGE` to pin a release tag or digest. [GitHub Packages](https://github.com/adrianchifor/shomei/pkgs/container/shomei)
-2. Install the CLI on the machine with the YubiKey. [Binary releases](https://github.com/adrianchifor/shomei/releases)
+Shomei ships as two binaries. `shomei-server` is the gateway. `shomei` is the CLI for the machine with the YubiKey. Releases publish both for Linux amd64, Linux arm64, and macOS arm64. [Binary releases](https://github.com/adrianchifor/shomei/releases)
+
+1. Run the gateway from `ghcr.io/adrianchifor/shomei:latest` on Linux amd64 or arm64. Set `SHOMEI_IMAGE` to pin a release tag or digest. The image starts `shomei-server` and also carries the `shomei` CLI. [GitHub Packages](https://github.com/adrianchifor/shomei/pkgs/container/shomei)
+
+   For a native gateway, install `shomei-server` to `~/.local/bin`.
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/adrianchifor/shomei/main/install-server.sh | sh
+   ```
+2. Install the CLI on the machine with the YubiKey.
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/adrianchifor/shomei/main/install.sh | sh
    ```
 
-   The installer checks the download against the release's `SHA256SUMS`. When the GitHub CLI (`gh`) is installed and signed in, it also verifies that this repository's release workflow built the binary, and installs nothing if that fails. It places the CLI at `~/.local/bin/shomei`. Use that path if `shomei` is outside `PATH`. On Linux the CLI requires `libudev.so.1`. Release binaries are built on Ubuntu 24.04. On a distribution with an older glibc, build from source with `cargo build --release`.
+   Each installer checks the download against the release's `SHA256SUMS`. When the GitHub CLI (`gh`) is installed and signed in, it also verifies that this repository's release workflow built the binary, and installs nothing if that fails. The CLI lands at `~/.local/bin/shomei`. Use that path if `shomei` is outside `PATH`. On Linux the CLI requires `libudev.so.1`, and the gateway does not. Release binaries are built on Ubuntu 24.04. On a distribution with an older glibc, build both from source with `cargo build --release`.
 3. Pick the HTTPS origin clients will use, including any nondefault port. It must use a DNS name. Install a certificate and private key for that hostname. Use the same value for the config’s `origin` and the client’s `SHOMEI_PROXY`. For local TLS and sample stacks, follow the [quickstart](README.md#quickstart).
 4. Copy `shomei.example.toml` to `local/config/shomei.toml` and configure a reverse upstream, forward scope, or direct Tailscale SSH approval. [Example configuration](shomei.example.toml)
    - For forward-only, keep the HTTPS authorization listener and remove the reverse upstream settings.
    - Use absolute paths, because relative paths resolve against the gateway's working directory.
    - On Linux, `host.docker.internal` is the Docker bridge address, so bind a host upstream to that address and not to `0.0.0.0`.
-5. On the gateway host, place the TLS files and the public allowlist from enrollment under `local/config`, and create `local/state`. Set `SHOMEI_UID` and `SHOMEI_GID` to a user that can read the config and write state. Run `docker compose up -d` after the files are in place. The supplied Compose file publishes listeners on loopback. For a native deployment, set the file paths and run `shomei serve path/to/shomei.toml`.
+5. On the gateway host, place the TLS files and the public allowlist from enrollment under `local/config`, and create `local/state`. Set `SHOMEI_UID` and `SHOMEI_GID` to a user that can read the config and write state. Run `docker compose up -d` after the files are in place. The supplied Compose file publishes listeners on loopback. For a native deployment, set the file paths and run `shomei-server path/to/shomei.toml`.
 
 ### Enroll a key
 
@@ -28,7 +36,7 @@ export SHOMEI_PROXY=https://gateway.example.com:8443
 shomei init
 ```
 
-Use `--set-pin` for a YubiKey 5 with no FIDO2 PIN. For a localhost YubiKey 4 demo, use `--u2f` and set `allow_yubikey_4 = true` in the gateway config. For the bundled demo certificates, pass `--ca-file fixtures/localhost/ca.pem` to `sign`, `mtls`, `connect`, and `ssh`. For other localhost setups the CLI can use the public CA at `~/.shomei/localhost-ca.pem`.
+Use `--set-pin` for a YubiKey 5 with no FIDO2 PIN. For a localhost YubiKey 4 demo, use `--u2f` and set `allow_yubikey_4 = true` in the gateway config. For the bundled demo certificates, which use ML-DSA-65, pass `--ca-file fixtures/localhost/ca.pem` to `sign`, `mtls`, `connect`, and `ssh`. For other localhost setups the CLI can use the public CA at `~/.shomei/localhost-ca.pem`.
 
 The default public identity is `~/.shomei/identity.json`. `init` defaults to `https://localhost:8443` when the proxy is unspecified. `get-id` reads the local identity and `sign` can use its recorded origin from any working directory. Use `--identity-file` to select a separate identity. `ssh` always uses the default one.
 
@@ -145,7 +153,7 @@ shomei ssh --proxy "$SHOMEI_PROXY" \
 
 ## Approve direct Tailscale SSH
 
-Use a Premium or Enterprise tailnet. Run `shomei serve /etc/shomei/shomei.toml` on the gateway node with access to its `tailscaled` Unix socket. Bind `https_bind` to the node’s Tailscale IP, allow ingress to that port only via Tailscale, and use a TLS certificate for the gateway’s MagicDNS name. Run the service with permission to read the LocalAPI socket and the OAuth secret file. [Tailscale just-in-time access](https://tailscale.com/docs/features/tailscale-accessbot-jit)
+Use a Premium or Enterprise tailnet. Run `shomei-server /etc/shomei/shomei.toml` on the gateway node with access to its `tailscaled` Unix socket. Bind `https_bind` to the node’s Tailscale IP, allow ingress to that port only via Tailscale, and use a TLS certificate for the gateway’s MagicDNS name. Run the service with permission to read the LocalAPI socket and the OAuth secret file. [Tailscale just-in-time access](https://tailscale.com/docs/features/tailscale-accessbot-jit)
 
 Create a Tailscale OAuth client with the `devices:posture_attributes` write scope. Put the client secret in a file readable only by the service user. Set the following alongside the normal origin, TLS, state, and allowlist settings. For an approval-only gateway, omit `http_upstream` and `[tcp]`. Enroll keys for this gateway’s HTTPS origin.
 
@@ -185,11 +193,192 @@ shomei ssh --tailscale --proxy https://shomei.example.ts.net:8443 ubuntu@deploy.
 
 After a successful YubiKey approval, Shomei sets the calling device's attribute for `ttl_seconds` (default 300, range 1 to 3600) and starts OpenSSH directly to the requested destination. The approval applies to all matching tailnet grants during that window. Removing a YubiKey from the Shomei allowlist blocks new approvals. To revoke an approval early, remove the device's attribute in Tailscale. [Tailscale attribute expiry](https://tailscale.com/docs/features/tailscale-accessbot-jit#set-custom-posture-attributes-by-using-the-api)
 
+## Use the Rust SDK
+
+The `shomei` CLI is a front end for the `shomei-client` crate. Link the crate into a Rust service to enroll a key, approve access, and open tunnels without spawning the CLI. Every snippet below comes from one example that builds with the workspace. [Service example](crates/shomei-client/examples/service.rs) · [SDK source](crates/shomei-client/src/lib.rs)
+
+Check these before you embed it.
+
+- **A person approves every request.** Each approval needs a touch, and a YubiKey 5 also needs its PIN. Plan for one approval per session or certificate, and reuse that until it expires.
+- **The key is local.** Attach exactly one supported YubiKey over USB to the machine that runs the service. On Linux the process needs `libudev.so.1` and permission to open the USB device.
+- **Use Tokio's multi-threaded runtime.** Calls to the key block the thread, and the SDK panics on a current-thread runtime.
+- **Match versions.** Use the `shomei-client` release with the same version as the gateway.
+
+### Add the crate
+
+Each release publishes `shomei-client` to crates.io under the release version. On Linux, building needs `libudev-dev` and `clang`. The SDK returns `anyhow` errors and re-exports `Result`, `Url`, `Authority`, `RootCertStore`, and `Zeroizing`. [shomei-client on crates.io](https://crates.io/crates/shomei-client)
+
+```sh
+cargo add shomei-client anyhow
+cargo add tokio --features macros,rt-multi-thread,net,io-util,time
+```
+
+If Cargo reports that `rsa` has no `sha2` feature, your lockfile holds `rsa` 0.10.0, which a WebAuthn dependency does not accept yet. Run `cargo update -p rsa --precise 0.10.0-rc.19`.
+
+### Connect to a gateway
+
+Implement `Prompt` to reach the person holding the key. The SDK never reads the terminal. It calls `approving` before each approval with the gateway origin and what the touch authorizes, `pin` for the FIDO2 PIN, and `touch` when the key starts waiting. Show the `approving` text to the operator, because it is their only description of what they are about to sign. Return `None` from `pin` to cancel. `new_pin` is called only when enrollment sets a first PIN.
+
+```rust
+use std::{path::Path, sync::Arc};
+use shomei_client::{Client, KeyModel, Prompt, Result, Url, Zeroizing, trust_roots};
+
+#[derive(Debug)]
+struct Operator;
+
+impl Prompt for Operator {
+    fn approving(&self, origin: &str, purpose: &str) {
+        eprintln!("{origin} asks to approve {purpose}");
+    }
+
+    fn pin(&self) -> Option<Zeroizing<String>> {
+        std::env::var("YUBIKEY_PIN").ok().map(Zeroizing::new)
+    }
+
+    fn new_pin(&self) -> Result<Zeroizing<String>> {
+        anyhow::bail!("this service does not set PINs")
+    }
+
+    fn touch(&self, model: KeyModel) {
+        eprintln!("Touch the {model:?} now");
+    }
+}
+
+fn client(origin: Url, ca_file: Option<&Path>) -> Result<Client> {
+    let roots = trust_roots(&origin, ca_file)?;
+    Client::new(origin, roots, Arc::new(Operator))
+}
+```
+
+Build the origin with `https_origin("https://gateway.example.com:8443")`. It must equal the gateway's `origin` setting, port included. `trust_roots` uses the PEM file you pass, or the public web roots when you pass none. Keep one `Client` per gateway. It is cheap to clone and can be shared across tasks.
+
+### Enroll a key
+
+Enroll once per YubiKey, then add the returned token to the gateway's allowlist. The identity file is public data, so it needs no secret storage. Set `set_pin: true` in `Enroll` for a key with no FIDO2 PIN. A service that only approves access can skip this and use a key enrolled with `shomei init`.
+
+```rust
+use shomei_client::{encode_identity, identity::{self, Enroll}};
+
+async fn enroll(origin: &Url, identity_file: &Path) -> Result<String> {
+    let prompt: Arc<dyn Prompt> = Arc::new(Operator);
+    let enrolled = identity::enroll(origin, Enroll::default(), &prompt).await?;
+    identity::save(identity_file, &enrolled)?;
+    encode_identity(&enrolled)
+}
+```
+
+`identity::save` never replaces an existing file. `identity::load` reads one back and verifies its attestation, and `identity::resolve_origin` returns the gateway origin recorded in it.
+
+### Approve HTTP requests
+
+`sign_http` returns a one-use assertion. Choose how much it covers with `HttpAccess`, and send its `token()` in the header shown. Each call is one touch, and a token works once.
+
+| Access | Covers | Header |
+| --- | --- | --- |
+| `HttpAccess::Gateway` | Any path on the gateway's own upstream | `Authorization: Shomei <token>` |
+| `HttpAccess::Destination { url, scope }` | Any path at a named reverse host, or the forward scope `url` falls in | `Authorization` for reverse, `Proxy-Authorization` for forward |
+| `HttpAccess::Request { method, url }` | That method with the exact path and query of `url`. No session is issued | `Authorization: Shomei <token>` |
+| `Client::forward_session(url, scope)` | Forward requests until `session_ttl_seconds` expires | `Proxy-Authorization: Shomei-Session <token>` |
+
+```rust
+use shomei_client::HttpAccess;
+
+let site = client.sign_http(HttpAccess::Gateway).await?.token()?;
+
+let deploy: Url = "https://deploy.example.com/api/deploy?env=prod".parse()?;
+let request = HttpAccess::Request { method: "POST", url: &deploy };
+let once = client.sign_http(request).await?.token()?;
+
+let internal: Url = "http://reports.internal.example.com/today".parse()?;
+let session = client.forward_session(&internal, None).await?;
+```
+
+To avoid a touch per request on a reverse site, send the assertion once, keep the session cookie from the response, and send that cookie until the gateway returns `401`. Use `HttpAccess::Request` for writes that must be approved one at a time. Pass a scope name when the gateway has more than one forward scope.
+
+### Open TCP tunnels
+
+`Client::tunnel` approves a short-lived mTLS certificate and returns a `Tunnel`. `Tunnel::open` returns a byte stream to a `HOST:PORT` destination in the forward scope or to a named TCP route. One approval serves every stream until `Tunnel::deadline`, which follows `tcp.cert_ttl_seconds` on the gateway. Open streams close then, so approve a new tunnel before the deadline for long-lived work.
+
+```rust
+use shomei_client::destination;
+
+let target = destination("db.internal.example.com:5432")?;
+let tunnel = client.tunnel(None, &target).await?;
+let mut stream = tunnel.open(target).await?;
+```
+
+To approve in one process and connect from another, export the certificate. `Credentials::write` creates a private directory, and `Credentials::read` refuses a key that other users can read. Anyone with the directory has the access until it expires. `Tunnel::serve` bridges a local listener to one destination for clients that cannot use the stream directly. Bind that listener to loopback, because anything that can reach it gets the tunnel's access.
+
+```rust
+use shomei_client::Credentials;
+
+shomei_client::check_output_dir(dir)?;
+client.tcp_credentials(None, None).await?.write(dir)?;
+
+// Later, with no YubiKey.
+let tunnel = Credentials::read(dir)?.tunnel(client.roots().clone())?;
+let listener = tokio::net::TcpListener::bind("127.0.0.1:15432").await?;
+let target = destination("db.internal.example.com:5432")?;
+tokio::select! {
+    result = tunnel.serve(listener, target, |error| eprintln!("{error:#}")) => result?,
+    _ = tokio::time::sleep_until(tunnel.deadline()) => {}
+}
+```
+
+Use `Credentials::from_parts` with `certificate_pem` and `key_pem` to keep the certificate in your own secret store instead of a directory.
+
+### Run SSH
+
+`OpenSsh` runs the system `ssh` over a stream you give it. Get the stream from a tunnel for a forward destination or named route, or from `Client::ssh_relay` for the gateway's fixed relay. The SDK validates the `USER@HOST` destination and sets `ProxyCommand` and `HostKeyAlias`, which take precedence over your `args`. Host-key checking and SSH user authentication stay with OpenSSH, so pass your `UserKnownHostsFile` options in `args`.
+
+```rust
+use shomei_client::ssh::{self, OpenSsh};
+
+let openssh = OpenSsh {
+    destination: "ubuntu@host.internal.example.com".into(),
+    args: vec!["-o".into(), "StrictHostKeyChecking=yes".into()],
+    command: vec!["id".into(), "-un".into()],
+};
+let target = ssh::tunnel_target(openssh.host()?)?;
+let stream = client.tunnel(None, &target).await?.open(target).await?;
+let status = openssh.run_over(stream, &std::env::current_exe()?).await?;
+```
+
+OpenSSH reaches the stream by running `<helper> ssh-stdio <socket>`. Pass an installed `shomei` binary as the helper, or pass your own executable and handle that command at the top of `main`.
+
+```rust
+let mut args = std::env::args_os().skip(1);
+if args.next().is_some_and(|arg| arg == "ssh-stdio") {
+    return ssh::stdio(Path::new(&args.next().expect("socket path")));
+}
+```
+
+For direct Tailscale SSH, call `Client::approve_tailscale_ssh(host)` and then `OpenSsh::run_tailscale`. No helper is involved.
+
+### Handle failures
+
+- A gateway refusal reads `gateway returned 403 Forbidden: No YubiKey is enrolled`, with the status and the gateway's message. `401` means the challenge expired or the key failed verification, for example after its removal from the allowlist. `429` means too many pending challenges from this address.
+- Gateway calls time out after 15 seconds and a tunnel connection after 12. A touch that never comes fails the call, and the challenge expires after two minutes.
+- A removed allowlist entry or a gateway restart invalidates sessions and certificates at once. Treat `401` or a closed tunnel as a signal to ask for a new approval, and do not retry in a loop that would prompt the operator repeatedly.
+- The SDK checks that the gateway's WebAuthn relying party matches the origin you configured and fails otherwise. Do not work around that error.
+
+### Map CLI commands to the SDK
+
+| CLI | SDK |
+| --- | --- |
+| `init`, `get-id` | `identity::enroll`, `identity::save`, `identity::load`, `encode_identity` |
+| `sign` | `Client::sign_http` with `HttpAccess::Gateway`, `Destination`, or `Request` |
+| `sign --session` | `Client::forward_session` |
+| `mtls` | `Client::tcp_credentials`, then `Credentials::write` |
+| `connect` | `Client::tunnel` or `Credentials::tunnel`, then `Tunnel::open` or `Tunnel::serve` |
+| `ssh` | `Client::tunnel` or `Client::ssh_relay`, then `ssh::OpenSsh::run_over` |
+| `ssh --tailscale` | `Client::approve_tailscale_ssh`, then `ssh::OpenSsh::run_tailscale` |
+
 ## Post-quantum cryptography
 
 - **Key exchange.** Every TLS listener and the CLI offer X25519MLKEM768 first, so traffic recorded today stays private against a future quantum computer. Clients without it fall back to X25519 or P-256 and still connect. There is no setting to refuse the fallback. Current Chrome and Firefox use the hybrid group, and curl does when built against OpenSSL 3.5 or later.
 - **mTLS client certificates.** The client CA, client keys, and CSRs use ML-DSA-65. The gateway rejects a CSR in any other algorithm, so run the same release of the CLI and the gateway. A TLS client other than `shomei` needs ML-DSA support to use an exported certificate, such as OpenSSL 3.5 or later.
-- **Not post-quantum.** YubiKey approvals are ECDSA P-256 signatures, which the hardware requires. The gateway's server certificate uses whatever algorithm its CA issued. Forging either takes a quantum computer at the time of the attack. Recorded traffic does not help.
+- **Not post-quantum.** YubiKey approvals are ECDSA P-256 signatures, which the hardware requires. The gateway's server certificate uses whatever algorithm its CA issued, so a classical certificate can be forged by a quantum computer at the time of the attack. Recorded traffic does not help. To close that gap, install an ML-DSA certificate, as the bundled localhost demo does with ML-DSA-65 for both the CA and the server. Every client then needs ML-DSA support: the `shomei` CLI has it, and curl does when built against OpenSSL 3.5 or later.
 - **SSH.** OpenSSH negotiates its own key exchange inside the relay, independent of Shomei.
 
 ## Verify the integration
