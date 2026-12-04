@@ -85,6 +85,7 @@ Save the example configuration as `local/config/shomei.toml`, set your origin an
 | `[tailscale_ssh]` | Approval for direct Tailscale SSH. [Setup](AGENTS.md#approve-direct-tailscale-ssh) |
 | `allow_yubikey_4` | Accept YubiKey 4 keys on a `localhost` origin. Defaults to `false`. |
 | `allow_older_yubikey_5` | Accept YubiKey 5 keys with firmware 5.7.0 to 5.7.3. Defaults to `false`. |
+| `[ui]` | Title, logo, and background color of the sign-in page and approval prompt. |
 | `[limits]` | Connection, request, and challenge limits. |
 
 ### Manage the allowlist

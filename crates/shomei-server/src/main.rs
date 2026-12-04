@@ -7,6 +7,7 @@ mod http;
 mod session;
 mod tailscale;
 mod tls;
+mod ui;
 
 use std::{
     collections::HashMap,

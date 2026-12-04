@@ -53,6 +53,7 @@ use crate::{
     session::{Sessions, session_value},
     tailscale::TailscaleSsh,
     tls::csr_key,
+    ui::Ui,
 };
 
 const PREFIX: &str = "/_shomei";
@@ -71,6 +72,7 @@ pub struct App {
     upstreams: HashMap<Endpoint, HttpUpstream>,
     http_client: Client<HttpsConnector<HttpConnector>, Body>,
     tickets: Mutex<HashMap<Uuid, LoginTicket>>,
+    ui: Ui,
     approvals: approval::Approvals,
     ticket_limit: usize,
     forward: Option<ForwardAccess>,
@@ -268,6 +270,7 @@ fn state_with_auth(
         upstreams,
         http_client,
         tickets: Mutex::new(HashMap::new()),
+        ui: Ui::new(&config.ui)?,
         approvals: approval::Approvals::new(config.limits.pending_challenges),
         ticket_limit: config.limits.pending_challenges,
         forward: forward
@@ -683,7 +686,7 @@ async fn page(
             .find_map(|(name, value)| (name == "next").then_some(value));
         return Redirect::to(&app.browser_login_url(&host, next.as_deref())).into_response();
     }
-    Html(include_str!("../../../assets/auth.html")).into_response()
+    Html(app.ui.auth_html.clone()).into_response()
 }
 
 fn safe_return_path(path: &str) -> bool {
@@ -733,35 +736,14 @@ async fn complete_login(
 const REVALIDATE: &str = "no-cache";
 const KEEP_FOR_A_DAY: &str = "max-age=86400";
 
-static ASSETS_TAG: std::sync::LazyLock<HeaderValue> = std::sync::LazyLock::new(|| {
-    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-    for asset in [
-        include_bytes!("../../../assets/auth.js").as_slice(),
-        include_bytes!("../../../assets/webauthn.js"),
-        include_bytes!("../../../assets/approval.js"),
-        include_bytes!("../../../assets/approval.css"),
-        include_bytes!("../../../assets/approval.html"),
-        include_bytes!("../../../assets/auth.css"),
-        include_bytes!("../../../assets/seal.png"),
-        include_bytes!("../../../assets/geist.woff2"),
-    ] {
-        hash.update(&(asset.len() as u64).to_be_bytes());
-        hash.update(asset);
-    }
-    let tag = format!(
-        "\"{}\"",
-        URL_SAFE_NO_PAD.encode(&hash.finish().as_ref()[..16])
-    );
-    HeaderValue::from_str(&tag).expect("an entity tag is a valid header value")
-});
-
 pub(crate) fn asset(
+    ui: &Ui,
     request: &HeaderMap,
     content_type: &'static str,
     cache: &'static str,
-    body: &'static [u8],
+    body: Bytes,
 ) -> Response {
-    let tag = &*ASSETS_TAG;
+    let tag = &ui.tag;
     let current = request
         .get_all(IF_NONE_MATCH)
         .iter()
@@ -783,48 +765,53 @@ pub(crate) fn asset(
         .into_response()
 }
 
-async fn script(headers: HeaderMap) -> Response {
+async fn script(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     asset(
+        &app.ui,
         &headers,
         "text/javascript; charset=utf-8",
         REVALIDATE,
-        include_bytes!("../../../assets/auth.js"),
+        Bytes::from_static(include_bytes!("../../../assets/auth.js")),
     )
 }
 
-async fn webauthn_script(headers: HeaderMap) -> Response {
+async fn webauthn_script(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     asset(
+        &app.ui,
         &headers,
         "text/javascript; charset=utf-8",
         REVALIDATE,
-        include_bytes!("../../../assets/webauthn.js"),
+        Bytes::from_static(include_bytes!("../../../assets/webauthn.js")),
     )
 }
 
-async fn styles(headers: HeaderMap) -> Response {
+async fn styles(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     asset(
+        &app.ui,
         &headers,
         "text/css; charset=utf-8",
         REVALIDATE,
-        include_bytes!("../../../assets/auth.css"),
+        app.ui.auth_css.clone(),
     )
 }
 
-async fn seal(headers: HeaderMap) -> Response {
+async fn seal(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     asset(
+        &app.ui,
         &headers,
         "image/png",
         KEEP_FOR_A_DAY,
-        include_bytes!("../../../assets/seal.png"),
+        app.ui.logo.clone(),
     )
 }
 
-async fn font(headers: HeaderMap) -> Response {
+async fn font(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     asset(
+        &app.ui,
         &headers,
         "font/woff2",
         KEEP_FOR_A_DAY,
-        include_bytes!("../../../assets/geist.woff2"),
+        Bytes::from_static(include_bytes!("../../../assets/geist.woff2")),
     )
 }
 

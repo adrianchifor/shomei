@@ -55,6 +55,8 @@ pub struct Config {
     pub tailscale_ssh: Option<TailscaleSshConfig>,
     #[serde(default)]
     pub limits: Limits,
+    #[serde(default)]
+    pub ui: crate::ui::UiConfig,
 }
 
 #[derive(Deserialize)]
@@ -404,6 +406,7 @@ impl Config {
         let contents = fs::read_to_string(path).context("read config")?;
         let config: Self = toml::from_str(&contents).context("parse config")?;
         validate_origin(&config.origin)?;
+        config.ui.validate()?;
         ensure!(
             !config.allow_yubikey_4 || config.origin.domain() == Some("localhost"),
             "YubiKey 4 support requires a localhost HTTPS origin"

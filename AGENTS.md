@@ -114,6 +114,8 @@ Use `user_headers_file = "/etc/shomei/user-headers.toml"` in place of `[user_hea
 
 With `protected_paths`, only requests to protected paths carry the headers. Omit `protected_paths` to identify the user on every request. A key with no user in the allowlist is approved as before and sends no header. [Details](README.md#tell-the-upstream-who-approved)
 
+To match the pages to a product, set any of `title`, `logo`, and `background` under `[ui]`. `title` replaces "Shomei auth proxy" as the sign-in page's heading and tab title. `logo` is a PNG file of up to 1 MiB that replaces the seal on the sign-in page, the approval prompt, and the page icon. `background` is a color such as `#f4f1ea`; the text switches between light and dark to stay readable on it. The key prompt's own wording and the link to the source stay as they are.
+
 For a custom WebAuthn client, `POST {}` as JSON to `/_shomei/api/auth/start`. Pass the returned `publicKey` options to `navigator.credentials.get` after decoding the challenge and credential IDs. Serialize the result as WebAuthn JSON. Submit `{challenge_id, credential}` to `/_shomei/api/auth/finish` to create a session, or send that JSON as base64url without padding in `Authorization: Shomei <assertion>` on the intended upstream request. Each challenge can be used once. [WebAuthn helper](assets/webauthn.js)
 
 Agents can obtain a one-use assertion with `shomei sign`. It approves any path on that host unless you pass `-X METHOD` and the full URL, which binds it to that one request and issues no session. The CLI prints what the touch approves. The following example calls a read endpoint and saves the returned cookie for later requests to the same gateway.

@@ -111,6 +111,15 @@ forwarding = false
 # How long the attribute stays set after an approval, 1 to 432000 seconds (5 days).
 # ttl_seconds = 300
 
+# The look of the sign-in page and the approval prompt. Each setting is optional.
+# [ui]
+# Heading and browser tab title of the sign-in page, in place of "Shomei auth proxy".
+# title = "Example deploys"
+# A PNG of up to 1 MiB, shown on the pages and as their icon in place of the Shomei seal.
+# logo = "/etc/shomei/logo.png"
+# Background color, as #rgb or #rrggbb. The text turns dark on a light color.
+# background = "#202022"
+
 # Capacity limits, with their defaults. Each is 1 to 65536, auth_workers is 1 to 128,
 # and per_ip_percent is 1 to 100.
 [limits]
