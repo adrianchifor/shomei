@@ -44,9 +44,9 @@ jobs:
           persist-credentials: false
       - name: Install Linux tools
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev libudev-dev linux-libc-dev pkg-config
+        uses: ./.github/actions/linux-tools
+        with:
+          save: true
       - name: Install Rust
         env:
           TARGET: ${{ matrix.target }}
@@ -78,9 +78,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Linux tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev libudev-dev linux-libc-dev pkg-config
+        uses: ./.github/actions/linux-tools
+        with:
+          save: true
       - name: Install Rust
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

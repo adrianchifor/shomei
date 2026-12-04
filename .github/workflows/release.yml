@@ -45,9 +45,7 @@ jobs:
           persist-credentials: false
       - name: Install Linux tools
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev libudev-dev linux-libc-dev pkg-config
+        uses: ./.github/actions/linux-tools
       - name: Install Rust
         env:
           TARGET: ${{ matrix.target }}
@@ -236,9 +234,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Linux tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev libudev-dev linux-libc-dev pkg-config
+        uses: ./.github/actions/linux-tools
       - name: Install Rust
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
       # Restores what the package job in build.yml saved on main. It runs before
