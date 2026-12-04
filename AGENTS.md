@@ -110,6 +110,8 @@ user_header = "X-Forwarded-User"
 X-Forwarded-Roles = "admin,deploy"
 ```
 
+Use `user_headers_file = "/etc/shomei/user-headers.toml"` in place of `[user_headers]` to change these headers without a restart. The file holds one table per user, such as `["alice@example.com"]` with `X-Forwarded-Roles = "admin,deploy"` under it. Replace it atomically and the gateway reloads it, for open sessions too. An invalid file keeps the last valid one, and deleting it removes every user's extra headers.
+
 With `protected_paths`, only requests to protected paths carry the headers. Omit `protected_paths` to identify the user on every request. A key with no user in the allowlist is approved as before and sends no header. [Details](README.md#tell-the-upstream-who-approved)
 
 For a custom WebAuthn client, `POST {}` as JSON to `/_shomei/api/auth/start`. Pass the returned `publicKey` options to `navigator.credentials.get` after decoding the challenge and credential IDs. Serialize the result as WebAuthn JSON. Submit `{challenge_id, credential}` to `/_shomei/api/auth/finish` to create a session, or send that JSON as base64url without padding in `Authorization: Shomei <assertion>` on the intended upstream request. Each challenge can be used once. [WebAuthn helper](assets/webauthn.js)

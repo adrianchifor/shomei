@@ -84,6 +84,7 @@ async fn main() -> Result<()> {
     let https = listen(https_bind).context("bind HTTPS listener")?;
     let generation = auth.subscribe_generation();
     let reloader = tokio::spawn(reload_identities(auth));
+    let header_reloader = tokio::spawn(reload_user_headers(state.user_header_files()));
     eprintln!("HTTPS listening on {}", https.local_addr()?);
     if let Some((listener, _, _)) = &tcp {
         eprintln!("mTLS listening on {}", listener.local_addr()?);
@@ -100,6 +101,7 @@ async fn main() -> Result<()> {
         _ = terminate.recv() => {},
     }
     reloader.abort();
+    header_reloader.abort();
     Ok(())
 }
 
@@ -125,6 +127,38 @@ async fn reload_identities(auth: Arc<auth::Auth>) {
         if last_error.as_ref() != Some(&error) {
             eprintln!("Identity reload failed, keeping the last valid file: {error}");
             last_error = Some(error);
+        }
+    }
+}
+
+async fn reload_user_headers(tables: Vec<config::UserHeaders>) {
+    if tables.is_empty() {
+        return;
+    }
+    let mut timer = interval(Duration::from_secs(1));
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    timer.tick().await;
+    let mut last_errors = vec![None; tables.len()];
+    loop {
+        timer.tick().await;
+        for (table, last_error) in tables.iter().zip(&mut last_errors) {
+            let reloading = table.clone();
+            let result = tokio::task::spawn_blocking(move || reloading.reload()).await;
+            let error = match result {
+                Ok(Ok(changed)) => {
+                    if changed {
+                        eprintln!("Reloaded user headers");
+                    }
+                    *last_error = None;
+                    continue;
+                }
+                Ok(Err(error)) => format!("{error:#}"),
+                Err(error) => error.to_string(),
+            };
+            if last_error.as_ref() != Some(&error) {
+                eprintln!("User headers reload failed, keeping the last valid file: {error}");
+                *last_error = Some(error);
+            }
         }
     }
 }

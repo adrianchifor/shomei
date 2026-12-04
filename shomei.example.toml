@@ -36,6 +36,10 @@ session_ttl_seconds = 600
 # the key's allowlist entry (`user::token`), and removes it from every other request, so the
 # upstream can trust it. A key whose entry names no one sends no header.
 # user_header = "X-Forwarded-User"
+# More headers per user, read from this file and reloaded when it changes, so that a change of
+# roles needs no restart. It holds one table per user, such as ["alice@example.com"] with
+# X-Forwarded-Roles = "admin,deploy" under it. Use this or [user_headers] below, not both.
+# user_headers_file = "/etc/shomei/user-headers.toml"
 
 # Forward requests for destinations that are not reverse sites, within the [scopes] below.
 forwarding = false
