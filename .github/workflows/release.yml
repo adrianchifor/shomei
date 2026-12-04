@@ -23,6 +23,53 @@ defaults:
     shell: bash
 
 jobs:
+  # Tests and release binaries compile the workspace crates differently, since
+  # tests turn on shomei-core's testing feature, so the two share only the
+  # dependencies. They run side by side from the same cache.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-26.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-26
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Linux tools
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-tools
+      - name: Install Rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
+      # Restores what build.yml saved on main and saves nothing: a cache saved
+      # by a tag run is readable from that tag alone.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            release-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-
+      # SHOMEI_VERSION stays unset, as on main, so the cached test binaries are
+      # reused when the tag points at the commit that main last built.
+      - name: Test
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          source .github/test-profile.sh
+          cargo "+$RUST_TOOLCHAIN" test --release --locked --workspace --target "$TARGET" "${TEST_PROFILE[@]}"
+
   build:
     strategy:
       fail-fast: false
@@ -61,13 +108,12 @@ jobs:
           key: release-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
             release-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-
-      - name: Test and build
+      - name: Build
         env:
           TARGET: ${{ matrix.target }}
           PLATFORM: ${{ matrix.platform }}
           SHOMEI_VERSION: ${{ github.ref_name }}
         run: |
-          cargo "+$RUST_TOOLCHAIN" test --release --locked --workspace --target "$TARGET"
           cargo "+$RUST_TOOLCHAIN" build --release --locked --workspace --target "$TARGET"
           mkdir -p dist
           for binary in shomei shomei-server; do
@@ -81,7 +127,7 @@ jobs:
           retention-days: 1
 
   image:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -165,7 +211,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    needs: [build, image]
+    needs: [test, build, image]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
