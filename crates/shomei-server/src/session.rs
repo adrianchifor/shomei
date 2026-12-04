@@ -13,14 +13,16 @@ use ring::{
 };
 use zeroize::Zeroizing;
 
-use crate::tls::unix_seconds;
+use crate::{auth::User, tls::unix_seconds};
 
 const COOKIE_NAME: &str = "__Host-shomei";
 const DOMAIN: &[u8] = b"shomei-http-session-v2";
-const TOKEN_LEN: usize = 59;
 const NONCE_LEN: usize = 12;
-const PAYLOAD_LEN: usize = 16;
-const RAW_LEN: usize = NONCE_LEN + PAYLOAD_LEN + aead::MAX_TAG_LEN;
+/// Expiry and allowlist generation. The user's name, if any, follows them.
+const CLAIMS_LEN: usize = 16;
+const MAX_USER_LEN: usize = 64;
+const MIN_RAW_LEN: usize = NONCE_LEN + CLAIMS_LEN + aead::MAX_TAG_LEN;
+const MAX_TOKEN_LEN: usize = (MIN_RAW_LEN + MAX_USER_LEN).div_ceil(3) * 4;
 
 pub struct Sessions {
     key: LessSafeKey,
@@ -54,8 +56,8 @@ impl Sessions {
         self
     }
 
-    pub fn issue(&self, generation: u64) -> Result<(HeaderValue, u64)> {
-        let (token, expires) = self.issue_token(generation)?;
+    pub fn issue(&self, generation: u64, user: Option<&str>) -> Result<(HeaderValue, u64)> {
+        let (token, expires) = self.issue_token(generation, user)?;
         let cookie = format!(
             "{}={token}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Lax",
             self.cookie_name, self.ttl
@@ -63,7 +65,11 @@ impl Sessions {
         Ok((HeaderValue::from_str(&cookie)?, expires))
     }
 
-    pub fn issue_token(&self, generation: u64) -> Result<(String, u64)> {
+    /// A session for `user`, the person whose key approved it, or for nobody
+    /// when the key's allowlist entry names no one.
+    pub fn issue_token(&self, generation: u64, user: Option<&str>) -> Result<(String, u64)> {
+        let user = user.unwrap_or_default().as_bytes();
+        anyhow::ensure!(user.len() <= MAX_USER_LEN, "session user name is too long");
         let expires = self.now() + self.ttl;
         let sequence = self
             .sequence
@@ -73,27 +79,26 @@ impl Sessions {
             .map_err(|_| anyhow!("session nonce range exhausted"))?;
         let mut nonce = [0; NONCE_LEN];
         nonce[4..].copy_from_slice(&sequence.to_be_bytes());
-        let mut payload = [0; PAYLOAD_LEN];
-        payload[..8].copy_from_slice(&expires.to_be_bytes());
-        payload[8..].copy_from_slice(&generation.to_be_bytes());
+        let mut raw = Vec::with_capacity(MIN_RAW_LEN + user.len());
+        raw.extend_from_slice(&nonce);
+        raw.extend_from_slice(&expires.to_be_bytes());
+        raw.extend_from_slice(&generation.to_be_bytes());
+        raw.extend_from_slice(user);
         let tag = self
             .key
             .seal_in_place_separate_tag(
                 Nonce::assume_unique_for_key(nonce),
                 Aad::from(DOMAIN),
-                &mut payload,
+                &mut raw[NONCE_LEN..],
             )
             .map_err(|_| anyhow!("session encryption failed"))?;
-        let mut raw = [0; RAW_LEN];
-        raw[..NONCE_LEN].copy_from_slice(&nonce);
-        raw[NONCE_LEN..NONCE_LEN + PAYLOAD_LEN].copy_from_slice(&payload);
-        raw[NONCE_LEN + PAYLOAD_LEN..].copy_from_slice(tag.as_ref());
-        let mut token = [0; TOKEN_LEN];
-        URL_SAFE_NO_PAD.encode_slice(raw, &mut token)?;
-        Ok((String::from_utf8(token.to_vec())?, expires))
+        raw.extend_from_slice(tag.as_ref());
+        Ok((URL_SAFE_NO_PAD.encode(raw), expires))
     }
 
-    pub fn verify(&self, headers: &HeaderMap, generation: u64) -> bool {
+    /// The user of the request's session, if it carries exactly one valid
+    /// session cookie. `Some(None)` is a valid session for a key with no user.
+    pub fn verify(&self, headers: &HeaderMap, generation: u64) -> Option<User> {
         let mut tokens = headers
             .get_all(COOKIE)
             .iter()
@@ -103,36 +108,41 @@ impl Sessions {
                 let (name, token) = pair.trim().split_once('=')?;
                 (name.trim() == self.cookie_name).then_some(token)
             });
-        let Some(token) = tokens.next() else {
-            return false;
-        };
-        tokens.next().is_none() && self.remaining(token, generation).is_some()
+        let token = tokens.next()?;
+        if tokens.next().is_some() {
+            return None;
+        }
+        let (expires, issued_generation, user) = self.claims(token)?;
+        (issued_generation == generation && expires > self.now()).then_some(user)
     }
 
     pub fn remaining(&self, token: &str, generation: u64) -> Option<u64> {
-        let (expires, issued_generation) = self.claims(token)?;
+        let (expires, issued_generation, _) = self.claims(token)?;
         let remaining = expires.saturating_sub(self.now());
         (issued_generation == generation && remaining != 0).then_some(remaining)
     }
 
-    fn claims(&self, token: &str) -> Option<(u64, u64)> {
-        if token.len() != TOKEN_LEN {
+    fn claims(&self, token: &str) -> Option<(u64, u64, User)> {
+        if token.len() > MAX_TOKEN_LEN {
             return None;
         }
-        let mut bytes = [0; RAW_LEN];
-        if URL_SAFE_NO_PAD.decode_slice(token, &mut bytes).ok()? != RAW_LEN {
+        let mut bytes = URL_SAFE_NO_PAD.decode(token).ok()?;
+        if bytes.len() < MIN_RAW_LEN {
             return None;
         }
-        let (nonce, payload) = bytes.split_at_mut(NONCE_LEN);
+        let (nonce, sealed) = bytes.split_at_mut(NONCE_LEN);
         let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
         let plaintext = self
             .key
-            .open_in_place(nonce, Aad::from(DOMAIN), payload)
+            .open_in_place(nonce, Aad::from(DOMAIN), sealed)
             .ok()?;
-        let (expires, generation) = plaintext.split_at(8);
+        let (claims, user) = plaintext.split_at(CLAIMS_LEN);
+        let (expires, generation) = claims.split_at(8);
+        let user = std::str::from_utf8(user).ok()?;
         Some((
             u64::from_be_bytes(expires.try_into().ok()?),
             u64::from_be_bytes(generation.try_into().ok()?),
+            (!user.is_empty()).then(|| user.into()),
         ))
     }
 

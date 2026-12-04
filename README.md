@@ -73,6 +73,7 @@ Save the example configuration as `local/config/shomei.toml`, set your origin an
 | `hostnames` | Additional reverse hostnames or IPs for the default upstream. |
 | `[[http_upstreams]]` | Reverse sites with a public `hostname` and a private `upstream`. |
 | `protected_paths` | Require approval for selected reverse-proxy paths and leave others public. |
+| `user_header`, `[user_headers]` | Tell the upstream who approved a request. [Details](#tell-the-upstream-who-approved) |
 | `protected_session_ttl_seconds` | Default session lifetime for protected paths. Defaults to `0` for one approval per request. |
 | `tcp.upstream` | Fixed TCP host and port. Set `tcp.ssh_host` to the alias used by `shomei ssh`. |
 | `[tcp_upstreams]` | Named reverse TCP targets keyed by client-facing host and port. |
@@ -88,6 +89,8 @@ Save the example configuration as `local/config/shomei.toml`, set your origin an
 ### Manage the allowlist
 
 Put one `shomei get-id` token per line in the `identities` allowlist. Use `#` on its own line or after a token to label a key, for example `shomei-id-v1:… # alice`. Shomei decodes the compressed records in memory and verifies their hardware attestation. [Create the file](AGENTS.md#enroll-a-key)
+
+To name the person who holds a key, write the entry as `user::token`, for example `alice@example.com::shomei-id-v1:…`. A user name is up to 64 letters, digits and `. _ @ + -`. Several keys can share one user.
 
 Replace the file atomically and the gateway reloads it. An entry that fails verification is skipped and logged, and deleting the file revokes every key. Removing or replacing a key revokes existing HTTP sessions and TCP relay access. Restarting the gateway invalidates its session cookies.
 
@@ -113,6 +116,20 @@ protected_paths = [
 ```
 
 Omit `protected_paths` to require authentication across the site. Unauthenticated HTML GETs open the login page, and unauthenticated API requests receive `401`. A valid session authorizes subsequent site requests.
+
+### Tell the upstream who approved
+
+Every key signs in to the gateway as `shomei`. To let the application behind it know which person approved a request, name each key's holder in the allowlist with `user::token` and set `user_header` for the site. The gateway then sends that header with the user's name on every request the person approved, whether by a session, a protected path approval, or a one-use assertion. `[user_headers]` adds more headers for the users it lists, such as their roles.
+
+```toml
+http_upstream = "http://app:8080"
+user_header = "X-Forwarded-User"
+
+[user_headers."alice@example.com"]
+X-Forwarded-Roles = "admin,deploy"
+```
+
+The gateway removes these headers from every incoming request before it sets them, so a client cannot claim to be someone. A request nobody approved, such as one to a public path beside `protected_paths`, reaches the upstream without them, and so does a request approved with a key whose entry names no one. Omit `protected_paths` when the application needs the user on every request. Changing the user of a key ends its sessions. The application must accept these headers from the gateway only, so keep its listener private.
 
 ### Add a browser approval overlay
 

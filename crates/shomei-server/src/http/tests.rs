@@ -52,6 +52,8 @@ async fn http_forward_requires_signed_approvals_or_scoped_sessions() {
         tcp_upstreams: Default::default(),
         protected_paths: None,
         protected_session_ttl_seconds: 0,
+        user_header: None,
+        user_headers: Default::default(),
         session_ttl_seconds: 60,
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
@@ -336,6 +338,8 @@ async fn selective_paths_require_fresh_approval_and_other_paths_are_public() {
         tcp_upstreams: Default::default(),
         protected_paths: Some(vec![ProtectedPath::Path("/api/deploy".into())]),
         protected_session_ttl_seconds: 0,
+        user_header: None,
+        user_headers: Default::default(),
         session_ttl_seconds: 60,
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
@@ -351,7 +355,7 @@ async fn selective_paths_require_fresh_approval_and_other_paths_are_public() {
     let state = state_with_auth(config, auth, None).unwrap();
     let (cookie, _) = state.upstreams[&state.canonical]
         .sessions
-        .issue(state.auth.generation())
+        .issue(state.auth.generation(), None)
         .unwrap();
     let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
     let router = routes(state);
@@ -1238,6 +1242,8 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
         tcp_upstreams: Default::default(),
         protected_paths: None,
         protected_session_ttl_seconds: 0,
+        user_header: None,
+        user_headers: Default::default(),
         session_ttl_seconds: 60,
         tcp: TcpConfig::default(),
         tailscale_ssh: Some(TailscaleSshConfig {
@@ -1452,6 +1458,8 @@ async fn tailscale_approval_rejects_the_gateway_and_bounds_api_calls() {
         tcp_upstreams: Default::default(),
         protected_paths: None,
         protected_session_ttl_seconds: 0,
+        user_header: None,
+        user_headers: Default::default(),
         session_ttl_seconds: 60,
         tcp: TcpConfig::default(),
         tailscale_ssh: Some(TailscaleSshConfig {
@@ -1589,6 +1597,8 @@ async fn approves_one_request(u2f: bool) {
         tcp_upstreams: Default::default(),
         protected_paths: None,
         protected_session_ttl_seconds: 0,
+        user_header: None,
+        user_headers: Default::default(),
         session_ttl_seconds: 60,
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
@@ -1961,6 +1971,230 @@ fn signed_answer(signer: &TestSigner, start: &Value, counter: u32) -> Value {
         .decode(start["publicKey"]["challenge"].as_str().unwrap())
         .unwrap();
     json!({ "challenge_id": start["challenge_id"], "credential": signer.sign(&challenge, counter) })
+}
+
+/// A gateway in front of an upstream that answers with the two identity
+/// headers it received, as `user|roles`, with `-` for a missing one.
+async fn identity_gateway(
+    site: &str,
+) -> (
+    Arc<App>,
+    Router,
+    TestSigner,
+    std::path::PathBuf,
+    tempfile::TempDir,
+) {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let identities = dir.path().join("identities");
+    let file = dir.path().join("shomei.toml");
+    let config = format!(
+        r#"
+        origin = "https://localhost:8443"
+        tls_cert = "unused"
+        tls_key = "unused"
+        state_dir = {:?}
+        identities_file = {identities:?}
+        http_upstream = "http://{}"
+        user_header = "X-User"
+        {site}
+        [user_headers."alice@example.test"]
+        X-Roles = "admin,user"
+    "#,
+        dir.path(),
+        upstream.local_addr().unwrap()
+    );
+    std::fs::write(&file, config).unwrap();
+    let config = Config::load(&file).unwrap();
+    let (auth, signer) = test_auth(
+        &config.origin,
+        &config.state_dir,
+        &identities,
+        &config.limits,
+        false,
+    );
+    let state = state_with_auth(config, auth, None).unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            upstream,
+            Router::new().fallback(|request: Request| async move {
+                let header = |name| {
+                    let mut values = request.headers().get_all(name).iter();
+                    let value = values.next().map_or("-", |value| value.to_str().unwrap());
+                    assert!(values.next().is_none());
+                    value.to_owned()
+                };
+                format!("{}|{}", header("x-user"), header("x-roles"))
+            }),
+        )
+        .await
+        .unwrap();
+    });
+    (state.clone(), routes(state), signer, identities, dir)
+}
+
+/// Names `user` as the holder of the test key, or nobody.
+fn name_key(state: &App, identities: &std::path::Path, user: Option<&str>) {
+    let entry = std::fs::read_to_string(identities).unwrap();
+    let token = entry.trim().rsplit("::").next().unwrap();
+    let entry = match user {
+        Some(user) => format!("{user}::{token}\n"),
+        None => format!("{token}\n"),
+    };
+    std::fs::write(identities, entry).unwrap();
+    assert!(state.auth.reload().unwrap());
+}
+
+/// A request that claims to be someone else in both identity headers.
+fn spoofed(path: &str) -> http::request::Builder {
+    request(path)
+        .header("x-user", "mallory@example.test")
+        .header("X-Roles", "admin")
+}
+
+async fn seen(response: Response) -> String {
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    String::from_utf8(body.to_vec()).unwrap()
+}
+
+async fn sign_in(router: &Router, signer: &TestSigner, counter: u32) -> String {
+    let start = send(router, post_json("/_shomei/api/auth/start", json!({}))).await;
+    assert_eq!(start.status(), StatusCode::OK);
+    let signed = signed_answer(signer, &json_body(start).await, counter);
+    format!(
+        "Shomei {}",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&signed).unwrap())
+    )
+}
+
+fn shomei_cookie(response: &Response) -> String {
+    let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
+    assert!(cookie.starts_with("__Host-shomei"));
+    cookie.split_once(';').unwrap().0.to_owned()
+}
+
+#[tokio::test]
+async fn the_upstream_learns_who_signed_in_and_no_one_can_claim_to_be_them() {
+    let (state, router, signer, identities, _dir) = identity_gateway("").await;
+    name_key(&state, &identities, Some("alice@example.test"));
+
+    let anonymous = send(&router, spoofed("/").body(Body::empty()).unwrap()).await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+    let assertion = sign_in(&router, &signer, 1).await;
+    let signed = spoofed("/").header(AUTHORIZATION, assertion);
+    let signed = send(&router, signed.body(Body::empty()).unwrap()).await;
+    let session = shomei_cookie(&signed);
+    assert_eq!(seen(signed).await, "alice@example.test|admin,user");
+    let reuse = || spoofed("/").header(COOKIE, &session).body(Body::empty());
+    let reused = send(&router, reuse().unwrap()).await;
+    assert_eq!(seen(reused).await, "alice@example.test|admin,user");
+
+    // The key changes hands: the session of its former holder ends, and
+    // the new holder has no roles here.
+    name_key(&state, &identities, Some("bob@example.test"));
+    let stale = send(&router, reuse().unwrap()).await;
+    assert_eq!(stale.status(), StatusCode::UNAUTHORIZED);
+    let assertion = sign_in(&router, &signer, 2).await;
+    let signed = spoofed("/").header(AUTHORIZATION, assertion);
+    let signed = send(&router, signed.body(Body::empty()).unwrap()).await;
+    assert_eq!(seen(signed).await, "bob@example.test|-");
+
+    // A key that names no one still signs in, as nobody.
+    name_key(&state, &identities, None);
+    let assertion = sign_in(&router, &signer, 3).await;
+    let signed = spoofed("/").header(AUTHORIZATION, assertion);
+    let signed = send(&router, signed.body(Body::empty()).unwrap()).await;
+    let session = shomei_cookie(&signed);
+    assert_eq!(seen(signed).await, "-|-");
+    let reused = spoofed("/").header(COOKIE, session);
+    let reused = send(&router, reused.body(Body::empty()).unwrap()).await;
+    assert_eq!(seen(reused).await, "-|-");
+}
+
+#[tokio::test]
+async fn a_protected_path_names_its_approver_and_a_public_path_names_no_one() {
+    let site = r#"protected_paths = ["/deploy"]
+        protected_session_ttl_seconds = 60"#;
+    let (state, router, signer, identities, _dir) = identity_gateway(site).await;
+    name_key(&state, &identities, Some("alice@example.test"));
+
+    let public = send(&router, spoofed("/status").body(Body::empty()).unwrap()).await;
+    assert_eq!(seen(public).await, "-|-");
+    let deploy = || spoofed("/deploy").method(Method::POST);
+    let denied = send(&router, deploy().body(Body::empty()).unwrap()).await;
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+    let assertion = sign_in(&router, &signer, 1).await;
+    let approved = deploy().header(AUTHORIZATION, assertion);
+    let approved = send(&router, approved.body(Body::empty()).unwrap()).await;
+    let approval = shomei_cookie(&approved);
+    assert_eq!(seen(approved).await, "alice@example.test|admin,user");
+    let reused = deploy().header(COOKIE, &approval);
+    let reused = send(&router, reused.body(Body::empty()).unwrap()).await;
+    assert_eq!(seen(reused).await, "alice@example.test|admin,user");
+    // The approval covers the deploy, not who the caller is elsewhere.
+    let public = spoofed("/status").header(COOKIE, approval);
+    let public = send(&router, public.body(Body::empty()).unwrap()).await;
+    assert_eq!(seen(public).await, "-|-");
+}
+
+#[test]
+fn user_headers_cannot_take_over_headers_the_gateway_owns() {
+    let load = |settings: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shomei.toml");
+        let config = format!(
+            r#"
+            origin = "https://localhost:8443"
+            tls_cert = "unused"
+            tls_key = "unused"
+            state_dir = "unused"
+            identities_file = "unused"
+            http_upstream = "http://127.0.0.1:1"
+            {settings}
+        "#
+        );
+        std::fs::write(&file, config).unwrap();
+        Config::load(&file)
+            .map(drop)
+            .map_err(|error| format!("{error:#}"))
+    };
+    let roles = |user: &str, header: &str| {
+        format!("user_header = \"X-User\"\n[user_headers.\"{user}\"]\n{header} = \"admin\"")
+    };
+    assert_eq!(load("user_header = \"X-Forwarded-User\""), Ok(()));
+    assert_eq!(
+        load(&roles("alice@example.test", "X-Forwarded-Roles")),
+        Ok(())
+    );
+    for (settings, error) in [
+        ("user_header = \"Cookie\"".to_owned(), "is reserved"),
+        (
+            "user_header = \"X-Forwarded-Host\"".to_owned(),
+            "is reserved",
+        ),
+        (
+            "user_header = \"not a header\"".to_owned(),
+            "invalid user header name",
+        ),
+        (roles("alice@example.test", "Authorization"), "is reserved"),
+        (
+            roles("alice@example.test", "x-user"),
+            "cannot set the user header",
+        ),
+        (roles("alice example", "X-Roles"), "invalid user name"),
+        (
+            "[user_headers.alice]\nX-Roles = \"admin\"".to_owned(),
+            "requires user_header",
+        ),
+    ] {
+        let refused = load(&settings).unwrap_err();
+        assert!(refused.contains(error), "{settings}: {refused}");
+    }
 }
 
 #[tokio::test]

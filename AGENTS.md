@@ -60,6 +60,8 @@ if [ ! -e local/config/identities ]; then
 fi
 ```
 
+Write an entry as `user::token`, such as `alice@example.com::shomei-id-v1:…`, to name the person who holds the key. A user name is up to 64 letters, digits and `. _ @ + -`.
+
 Replace the file atomically to add or remove tokens. The gateway reloads it automatically. Removing or replacing a key revokes existing grants.
 
 ## Share a gateway across services
@@ -96,6 +98,19 @@ protected_paths = ["/api/deploy"]
 The app owns the button, request method, and payload. Import `approvedFetch` from `/_shomei/approval.js` and call it with the same URL and options you would give `fetch`. It loads the overlay HTML and CSS from the app origin and sends the request after approval. On an app hostname separate from `origin`, the overlay uses a gateway popup for WebAuthn. [Deploy demo script](fixtures/deploy/deploy.js)
 
 Set `protected_session_ttl_seconds` on the gateway or HTTP upstream. Override it with `{ path = "/api/deploy", session_ttl_seconds = 0 }` in `protected_paths`. The default is `0` for a fresh approval each time. Positive TTLs, up to 432000 seconds (5 days), reuse approval for the same host, method, and rule. The overlay reuses approval in the tab. For curl, save the cookie with `-c local/session.txt` on the signed request and send it with `-b local/session.txt` afterward. Both expire on allowlist revocation or gateway restart. [Protected path configuration](README.md#protect-selected-endpoints)
+
+### Pass the approver to the application
+
+Set `user_header` at the top level or in the named HTTP upstream to send the approver's user name to the application, and `[user_headers."USER"]` to add headers such as roles for that user. The user comes from the key's `user::token` allowlist entry. The gateway strips these headers from every incoming request and sets them only on requests a person approved, so an application that trusts a reverse proxy's identity headers can trust them. Keep the application reachable through the gateway only.
+
+```toml
+user_header = "X-Forwarded-User"
+
+[user_headers."alice@example.com"]
+X-Forwarded-Roles = "admin,deploy"
+```
+
+With `protected_paths`, only requests to protected paths carry the headers. Omit `protected_paths` to identify the user on every request. A key with no user in the allowlist is approved as before and sends no header. [Details](README.md#tell-the-upstream-who-approved)
 
 For a custom WebAuthn client, `POST {}` as JSON to `/_shomei/api/auth/start`. Pass the returned `publicKey` options to `navigator.credentials.get` after decoding the challenge and credential IDs. Serialize the result as WebAuthn JSON. Submit `{challenge_id, credential}` to `/_shomei/api/auth/finish` to create a session, or send that JSON as base64url without padding in `Authorization: Shomei <assertion>` on the intended upstream request. Each challenge can be used once. [WebAuthn helper](assets/webauthn.js)
 

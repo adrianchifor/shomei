@@ -167,7 +167,7 @@ fn reloads_identities_and_consumes_single_use_challenges() {
     let tcp_key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let public_key = crate::tls::ClientKey::of(&tcp_key);
     let challenge = auth.start_login(Grant::Tcp(public_key), peer).unwrap();
-    let (Grant::Tcp(granted), 0) = auth
+    let (Grant::Tcp(granted), 0, None) = auth
         .finish_login(assertion(&challenge, &operator, 0x05, 2))
         .unwrap()
     else {
@@ -185,7 +185,7 @@ fn reloads_identities_and_consumes_single_use_challenges() {
     assert_eq!(auth.generation(), 0);
     assert!(matches!(
         auth.finish_login(assertion(&challenge, &operator, 0x05, 3)),
-        Ok((Grant::Http, 0))
+        Ok((Grant::Http, 0, None))
     ));
     assert!(!epoch.has_changed().unwrap());
     assert!(!auth.reload().unwrap());
@@ -227,7 +227,7 @@ fn reloads_identities_and_consumes_single_use_challenges() {
     let challenge = auth.start_login(Grant::Http, peer).unwrap();
     assert!(matches!(
         auth.finish_login(assertion(&challenge, &alice, 0x05, 1)),
-        Ok((Grant::Http, 0))
+        Ok((Grant::Http, 0, None))
     ));
 
     let challenge = auth.start_login(Grant::Http, peer).unwrap();

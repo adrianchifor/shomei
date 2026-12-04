@@ -124,6 +124,8 @@ async fn gateway(upstream: Router, limits: Limits) -> Gateway {
         tcp_upstreams: Default::default(),
         protected_paths: Some(vec![ProtectedPath::Path("/api/deploy".into())]),
         protected_session_ttl_seconds: 0,
+        user_header: None,
+        user_headers: Default::default(),
         session_ttl_seconds: 60,
         tcp: TcpConfig::default(),
         tailscale_ssh: None,

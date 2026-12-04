@@ -1,12 +1,12 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
-use axum::http::uri::Authority;
+use axum::http::{HeaderName, HeaderValue, uri::Authority};
 use serde::Deserialize;
 use shomei_core::MAX_TTL_SECONDS;
 pub use shomei_core::{is_tailnet_ip, is_tailscale_target, validate_origin};
@@ -40,6 +40,9 @@ pub struct Config {
     pub protected_paths: Option<Vec<ProtectedPath>>,
     #[serde(default)]
     pub protected_session_ttl_seconds: u64,
+    pub user_header: Option<String>,
+    #[serde(default)]
+    pub user_headers: UserHeaderTable,
     #[serde(default = "session_ttl")]
     pub session_ttl_seconds: u64,
     #[serde(default)]
@@ -56,6 +59,107 @@ pub struct HttpUpstreamConfig {
     pub upstream: Url,
     pub protected_paths: Option<Vec<ProtectedPath>>,
     pub protected_session_ttl_seconds: Option<u64>,
+    pub user_header: Option<String>,
+    #[serde(default)]
+    pub user_headers: UserHeaderTable,
+}
+
+/// `user_headers` as written: user name, then header name, then its value.
+pub type UserHeaderTable = BTreeMap<String, BTreeMap<String, String>>;
+
+/// The request headers that tell an upstream who approved a request.
+#[derive(Clone)]
+pub struct UserHeaders {
+    user: HeaderName,
+    extra: HashMap<String, Vec<(HeaderName, HeaderValue)>>,
+    names: Vec<HeaderName>,
+}
+
+impl UserHeaders {
+    /// `user_header` carries the user's name, and `user_headers` adds more
+    /// for the users it lists.
+    pub fn parse(
+        user_header: Option<&str>,
+        user_headers: &UserHeaderTable,
+    ) -> Result<Option<Self>> {
+        let Some(user_header) = user_header else {
+            ensure!(user_headers.is_empty(), "user_headers requires user_header");
+            return Ok(None);
+        };
+        let name = |name: &str| -> Result<HeaderName> {
+            let header: HeaderName = name
+                .parse()
+                .ok()
+                .with_context(|| format!("invalid user header name {name:?}"))?;
+            // The gateway or the HTTP connection gives these their meaning.
+            ensure!(
+                ![
+                    "authorization",
+                    "connection",
+                    "content-length",
+                    "cookie",
+                    "forwarded",
+                    "host",
+                    "keep-alive",
+                    "proxy-authorization",
+                    "te",
+                    "trailer",
+                    "transfer-encoding",
+                    "upgrade",
+                    "x-forwarded-host",
+                    "x-forwarded-proto",
+                    crate::http::approval::HEADER,
+                ]
+                .contains(&header.as_str()),
+                "user header {name:?} is reserved"
+            );
+            Ok(header)
+        };
+        let user = name(user_header)?;
+        let mut names = vec![user.clone()];
+        let mut extra = HashMap::new();
+        for (person, headers) in user_headers {
+            ensure!(
+                shomei_core::is_user_name(person),
+                "invalid user name {person:?} in user_headers"
+            );
+            let mut values = Vec::new();
+            for (header, value) in headers {
+                let header = name(header)?;
+                ensure!(
+                    header != user,
+                    "user_headers cannot set the user header {user_header:?}"
+                );
+                let value = HeaderValue::from_str(value)
+                    .ok()
+                    .filter(|value| !value.is_empty())
+                    .with_context(|| format!("invalid value for user header {header}"))?;
+                if !names.contains(&header) {
+                    names.push(header.clone());
+                }
+                values.push((header, value));
+            }
+            extra.insert(person.clone(), values);
+        }
+        Ok(Some(Self { user, extra, names }))
+    }
+
+    /// Replaces whatever the client sent in these headers with the identity
+    /// of `user`, or with nothing for a request nobody approved.
+    pub fn apply(&self, headers: &mut axum::http::HeaderMap, user: Option<&str>) {
+        for name in &self.names {
+            headers.remove(name);
+        }
+        let Some(user) = user else {
+            return;
+        };
+        if let Ok(value) = HeaderValue::from_str(user) {
+            headers.insert(self.user.clone(), value);
+        }
+        for (name, value) in self.extra.get(user).into_iter().flatten() {
+            headers.insert(name.clone(), value.clone());
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -236,6 +340,11 @@ impl Config {
             config.protected_session_ttl_seconds,
         )?;
         ensure!(
+            config.http_upstream.is_some() || config.user_header.is_none(),
+            "user_header requires an HTTP upstream"
+        );
+        UserHeaders::parse(config.user_header.as_deref(), &config.user_headers)?;
+        ensure!(
             !config.forwarding || !config.scopes.is_empty(),
             "forwarding requires at least one destination scope"
         );
@@ -278,6 +387,7 @@ impl Config {
                 site.protected_session_ttl_seconds
                     .unwrap_or(config.protected_session_ttl_seconds),
             )?;
+            UserHeaders::parse(site.user_header.as_deref(), &site.user_headers)?;
         }
         if has_default {
             ensure!(

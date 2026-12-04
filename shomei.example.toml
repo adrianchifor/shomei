@@ -32,6 +32,11 @@ session_ttl_seconds = 600
 # asks for the key on every request.
 # protected_session_ttl_seconds = 300
 
+# Tell the upstream who approved a request. The gateway sets this header to the user named in
+# the key's allowlist entry (`user::token`), and removes it from every other request, so the
+# upstream can trust it. A key whose entry names no one sends no header.
+# user_header = "X-Forwarded-User"
+
 # Forward requests for destinations that are not reverse sites, within the [scopes] below.
 forwarding = false
 # Set false to forward TCP only.
@@ -43,9 +48,15 @@ forwarding = false
 # upstream = "http://deploy:8080"
 # protected_paths = ["/api/deploy"]
 # protected_session_ttl_seconds = 60
+# user_header = "X-Forwarded-User"
 # [[http_upstreams]]
 # hostname = "dashboard.example.com:8443"
 # upstream = "http://dashboard:3000"
+
+# More headers for the users listed here, sent with user_header. Requires user_header. For an
+# additional reverse site, write [http_upstreams.user_headers."alice@example.com"] below it.
+# [user_headers."alice@example.com"]
+# X-Forwarded-Roles = "admin,deploy"
 
 # Named TCP routes on the mTLS listener: the name clients ask for, and where it goes.
 # [tcp_upstreams]
