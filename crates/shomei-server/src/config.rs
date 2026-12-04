@@ -8,6 +8,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use axum::http::uri::Authority;
 use serde::Deserialize;
+use shomei_core::MAX_TTL_SECONDS;
 pub use shomei_core::{is_tailnet_ip, is_tailscale_target, validate_origin};
 use url::Url;
 
@@ -209,8 +210,8 @@ impl Config {
             "configure an upstream, a forward proxy, or Tailscale SSH"
         );
         ensure!(
-            (1..=3600).contains(&config.session_ttl_seconds),
-            "session TTL must be 1 to 3600 seconds"
+            (1..=MAX_TTL_SECONDS).contains(&config.session_ttl_seconds),
+            "session TTL must be 1 to {MAX_TTL_SECONDS} seconds"
         );
         let limits = &config.limits;
         ensure!(
@@ -303,8 +304,8 @@ impl Config {
             );
         }
         ensure!(
-            (1..=86_400).contains(&tcp.cert_ttl_seconds),
-            "TCP certificate TTL must be 1 to 86400 seconds"
+            (1..=MAX_TTL_SECONDS).contains(&tcp.cert_ttl_seconds),
+            "TCP certificate TTL must be 1 to {MAX_TTL_SECONDS} seconds"
         );
         ensure!(
             tcp.public_port.unwrap_or(tcp.bind.port()) != 0,
@@ -349,8 +350,8 @@ impl Config {
                 "invalid Tailscale custom posture attribute"
             );
             ensure!(
-                (1..=3600).contains(&tailscale.ttl_seconds),
-                "Tailscale approval TTL must be 1 to 3600 seconds"
+                (1..=MAX_TTL_SECONDS).contains(&tailscale.ttl_seconds),
+                "Tailscale approval TTL must be 1 to {MAX_TTL_SECONDS} seconds"
             );
         }
         Ok(config)
@@ -363,8 +364,8 @@ fn validate_http_site(
     default_ttl: u64,
 ) -> Result<()> {
     ensure!(
-        default_ttl <= 3600,
-        "protected path session TTL must be 0 to 3600 seconds"
+        default_ttl <= MAX_TTL_SECONDS,
+        "protected path session TTL must be 0 to {MAX_TTL_SECONDS} seconds"
     );
     if let Some(upstream) = upstream {
         ensure!(
@@ -402,8 +403,8 @@ fn validate_http_site(
                 "duplicate protected path {path:?}"
             );
             ensure!(
-                rule.session_ttl(default_ttl) <= 3600,
-                "protected path session TTL must be 0 to 3600 seconds"
+                rule.session_ttl(default_ttl) <= MAX_TTL_SECONDS,
+                "protected path session TTL must be 0 to {MAX_TTL_SECONDS} seconds"
             );
         }
     }
@@ -623,7 +624,7 @@ ports = [22, 443]
         fs::write(&file, config).unwrap();
         assert_eq!(Config::load(&file).unwrap().tcp.bind.port(), 9443);
         for invalid in [
-            config.replace("300", "86401"),
+            config.replace("300", "432001"),
             config.replace("[scopes.fleet]", "[forward.scopes.fleet]"),
             config.replace("\"10.42.0.0/16\", \"fd00:42::/48\"", ""),
             config.replace("22, 443", "0, 443"),

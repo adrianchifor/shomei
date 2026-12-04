@@ -21,14 +21,14 @@ allow_yubikey_4 = false
 http_upstream = "http://host.docker.internal:8080"
 # Other public DNS names or IPs for the default upstream. A missing port uses the origin port.
 # hostnames = ["127.0.0.1", "app.example.com"]
-# Lifetime of a signed-in session and of a forward HTTP session. 1 to 3600 seconds.
+# Lifetime of a signed-in session and of a forward HTTP session. 1 to 432000 seconds (5 days).
 session_ttl_seconds = 600
 
 # Require approval for these paths and the paths below them, and leave the rest of the site
 # public. Omit to require sign-in for the whole site. An entry is a path, or a table that sets
 # its own reuse time.
 # protected_paths = ["/api/jobs", { path = "/api/jobs/production", session_ttl_seconds = 0 }]
-# How long one approval for a protected path can be reused, 0 to 3600 seconds. The default of 0
+# How long one approval for a protected path can be reused, 0 to 432000 seconds (5 days). The default of 0
 # asks for the key on every request.
 # protected_session_ttl_seconds = 300
 
@@ -57,7 +57,7 @@ forwarding = false
 # bind = "0.0.0.0:9443"
 # Port clients connect to, when it differs from the bind port.
 # public_port = 9443
-# Lifetime of an issued client certificate, 1 to 86400 seconds. Connections close at expiry.
+# Lifetime of an issued client certificate, 1 to 432000 seconds (5 days). Connections close at expiry.
 # cert_ttl_seconds = 300
 # Fixed relay. Every approved connection goes to this one destination.
 # upstream = "host.docker.internal:9000"
@@ -91,7 +91,7 @@ forwarding = false
 # oauth_client_id = "your-oauth-client-id"
 # oauth_client_secret_file = "/etc/shomei/tailscale-oauth-secret"
 # socket = "/var/run/tailscale/tailscaled.sock"
-# How long the attribute stays set after an approval, 1 to 3600 seconds.
+# How long the attribute stays set after an approval, 1 to 432000 seconds (5 days).
 # ttl_seconds = 300
 
 # Capacity limits, with their defaults. Each is 1 to 65536, auth_workers is 1 to 128,
