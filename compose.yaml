@@ -7,7 +7,6 @@
 services:
   shomei:
     image: "${SHOMEI_IMAGE:-ghcr.io/adrianchifor/shomei:latest}"
-    # The image starts shomei-server, which takes the configuration path.
     command: ["/etc/shomei/shomei.toml"]
     user: "${SHOMEI_UID:-10001}:${SHOMEI_GID:-10001}"
     restart: unless-stopped

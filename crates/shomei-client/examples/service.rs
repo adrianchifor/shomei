@@ -41,7 +41,6 @@ impl Prompt for Operator {
 
 /// One client per gateway. It is cheap to clone and safe to share.
 fn client(origin: Url, ca_file: Option<&Path>) -> Result<Client> {
-    // The file at `ca_file`, or the public web roots when there is none.
     let roots = trust_roots(&origin, ca_file)?;
     Client::new(origin, roots, Arc::new(Operator))
 }

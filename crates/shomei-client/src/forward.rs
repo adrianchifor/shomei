@@ -74,7 +74,6 @@ impl Credentials {
         }
     }
 
-    /// The HTTPS origin of the gateway that issued the certificate.
     pub fn origin(&self) -> &Url {
         &self.metadata.origin
     }
@@ -212,7 +211,6 @@ pub struct Tunnel {
     direct: bool,
 }
 
-/// A byte stream to a tunnel destination.
 pub trait TunnelStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> TunnelStream for T {}
 

@@ -72,7 +72,6 @@ jobs:
           cargo "+$RUST_TOOLCHAIN" test --release --locked --workspace --target "$TARGET"
           cargo "+$RUST_TOOLCHAIN" build --release --locked --workspace --target "$TARGET"
           mkdir -p dist
-          # shomei is the CLI and shomei-server the gateway.
           for binary in shomei shomei-server; do
             cp "target/$TARGET/release/$binary" "dist/$binary-$PLATFORM"
           done

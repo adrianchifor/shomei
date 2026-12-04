@@ -14,7 +14,6 @@ use url::Url;
 
 use crate::{Prompt, hardware};
 
-/// Options for [`enroll`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Enroll {
     /// Set a FIDO2 PIN on a YubiKey that has never had one.

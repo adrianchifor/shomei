@@ -102,7 +102,6 @@ pub fn provisioning_model(model: Uuid) -> bool {
     YUBIKEY_5_MODELS.contains(&model.to_string().as_str())
 }
 
-/// SHA-256 of `bytes`.
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     digest(&SHA256, bytes)
         .as_ref()
@@ -285,7 +284,6 @@ pub(crate) const YUBIKEY_5_MODELS: &[&str] = &[
     "ff4dac45-ede8-4ec2-aced-cf66103f4335",
 ];
 
-/// Whether `ip` is in a Tailscale address range.
 pub fn is_tailnet_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 0x40,
@@ -342,7 +340,6 @@ pub fn validate_origin(origin: &Url) -> Result<()> {
     Ok(())
 }
 
-/// Whether `name` is a syntactically valid DNS name.
 pub fn dns_name(name: &str) -> bool {
     name.len() <= 253
         && name.split('.').all(|label| {
@@ -374,7 +371,6 @@ pub fn target(authority: &Authority, default_port: Option<u16>) -> Option<(&str,
     .then_some((host, port))
 }
 
-/// Seconds since the Unix epoch.
 pub fn unix_seconds() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
