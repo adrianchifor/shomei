@@ -362,6 +362,7 @@ fn routes(state: Arc<App>) -> Router {
         .route("/approve.js", get(remote::script))
         .route("/api/auth/tailscale/start", post(tailscale_start))
         .route("/api/auth/tailscale/finish", post(tailscale_finish))
+        .route("/api/auth/tailscale/remote", post(tailscale_remote))
         .route("/complete", get(complete_login))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(DefaultBodyLimit::max(32 * 1024))
@@ -1317,7 +1318,52 @@ async fn login_finish(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TailscaleStart {
-    target: String,
+    /// The host the caller means to reach. The approval is for the device,
+    /// so a caller that names no host is asking for the same thing.
+    target: Option<String>,
+}
+
+/// The tailnet device at `peer`, if tailscaled knows it as a person's own.
+async fn tailscale_device(
+    tailscale: &TailscaleSsh,
+    peer: IpAddr,
+) -> Result<crate::tailscale::Device, ApiError> {
+    tailscale
+        .device(peer)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or(TAILSCALE_PEER_REQUIRED)
+}
+
+/// The device that asks for Tailscale SSH from `peer`, once the gateway
+/// allows the target it names.
+async fn tailscale_caller(
+    app: &App,
+    peer: IpAddr,
+    request: &TailscaleStart,
+) -> Result<crate::tailscale::Device, ApiError> {
+    let tailscale = app.tailscale.as_ref().ok_or(TAILSCALE_DISABLED)?;
+    let without_dot = |name: &str| name.strip_suffix('.').unwrap_or(name).to_owned();
+    let allowed = match (&request.target, &tailscale.target) {
+        (Some(asked), _) if !crate::config::is_tailscale_target(asked) => false,
+        (Some(asked), Some(only)) => without_dot(only).eq_ignore_ascii_case(&without_dot(asked)),
+        (None, Some(_)) => false,
+        (_, None) => true,
+    };
+    if !allowed {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Tailscale SSH target is not allowed",
+        ));
+    }
+    if !tailscale.accepts_peer(peer) {
+        return Err(TAILSCALE_PEER_REQUIRED);
+    }
+    let _permit = tailscale
+        .requests
+        .try_acquire()
+        .map_err(|_| TAILSCALE_BUSY)?;
+    tailscale_device(tailscale, peer).await
 }
 
 async fn tailscale_start(
@@ -1325,30 +1371,7 @@ async fn tailscale_start(
     Extension(peer): Extension<Peer>,
     Json(body): Json<TailscaleStart>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let tailscale = app.tailscale.as_ref().ok_or(TAILSCALE_DISABLED)?;
-    let without_dot = |name: &str| name.strip_suffix('.').unwrap_or(name).to_owned();
-    if !crate::config::is_tailscale_target(&body.target)
-        || tailscale.target.as_ref().is_some_and(|target| {
-            !without_dot(target).eq_ignore_ascii_case(&without_dot(&body.target))
-        })
-    {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Tailscale SSH target is not allowed",
-        ));
-    }
-    if !tailscale.accepts_peer(peer.0) {
-        return Err(TAILSCALE_PEER_REQUIRED);
-    }
-    let _permit = tailscale
-        .requests
-        .try_acquire()
-        .map_err(|_| TAILSCALE_BUSY)?;
-    let device = tailscale
-        .device(peer.0)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or(TAILSCALE_PEER_REQUIRED)?;
+    let device = tailscale_caller(&app, peer.0, &body).await?;
     let challenge = auth_work(app.clone(), move |app| {
         app.auth.check_challenge_capacity(peer.0)?;
         app.auth.start_login(Grant::Tailscale(device), peer.0)
@@ -1357,31 +1380,69 @@ async fn tailscale_start(
     Ok(Json(challenge))
 }
 
+const TAILSCALE_OTHER_DEVICE: ApiError = ApiError(
+    StatusCode::UNAUTHORIZED,
+    "approval must match the requesting Tailscale device",
+);
+
 async fn tailscale_finish(
     State(app): State<Arc<App>>,
     Extension(peer): Extension<Peer>,
     Json(signed): Json<SignedChallenge<PublicKeyCredential>>,
 ) -> Result<impl IntoResponse, ApiError> {
+    tailscale_approve(&app, peer.0, move |app| app.auth.finish_login(signed)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TailscaleRemote {
+    token: String,
+}
+
+/// Spends an approval given on another device. The device that asked for it
+/// has to be the one that collects it, since it is the one approved.
+async fn tailscale_remote(
+    State(app): State<Arc<App>>,
+    Extension(peer): Extension<Peer>,
+    headers: HeaderMap,
+    Json(body): Json<TailscaleRemote>,
+) -> Result<impl IntoResponse, ApiError> {
+    if from_browser(&headers) {
+        return Err(CLI_ONLY);
+    }
+    tailscale_approve(&app, peer.0, move |app| app.remotes.take(&body.token)).await
+}
+
+const TAILSCALE_OTHER_USER: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "the YubiKey's user in the allowlist is not the owner of this Tailscale device",
+);
+
+/// Sets the posture attribute on the device at `peer` when `approval` yields
+/// a grant for that device from a key of the device's owner.
+async fn tailscale_approve(
+    app: &Arc<App>,
+    peer: IpAddr,
+    approval: impl FnOnce(&App) -> Result<(Grant, u64, User), ApiError> + Send + 'static,
+) -> Result<Json<serde_json::Value>, ApiError> {
     let tailscale = app.tailscale.as_ref().ok_or(TAILSCALE_DISABLED)?;
-    if !tailscale.accepts_peer(peer.0) {
+    if !tailscale.accepts_peer(peer) {
         return Err(TAILSCALE_PEER_REQUIRED);
     }
     let _permit = tailscale
         .requests
         .try_acquire()
         .map_err(|_| TAILSCALE_BUSY)?;
-    let device = tailscale
-        .device(peer.0)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or(TAILSCALE_PEER_REQUIRED)?;
+    let device = tailscale_device(tailscale, peer).await?;
     let (generation, device) = auth_work(app.clone(), move |app| {
-        let (grant, generation, _) = app.auth.finish_login(signed)?;
+        let (grant, generation, user) = approval(app)?;
         if !matches!(grant, Grant::Tailscale(approved) if approved == device) {
-            return Err(ApiError(
-                StatusCode::UNAUTHORIZED,
-                "approval must match the requesting Tailscale device",
-            ));
+            return Err(TAILSCALE_OTHER_DEVICE);
+        }
+        // People approve their own devices: the key's user in the allowlist
+        // is the login the device's owner has on the tailnet.
+        if !user.is_some_and(|user| device.owned_by(&user)) {
+            return Err(TAILSCALE_OTHER_USER);
         }
         Ok((generation, device))
     })
@@ -1390,7 +1451,7 @@ async fn tailscale_finish(
         .authorization()
         .await
         .map_err(tailscale_api_error)?;
-    check_generation(&app, generation)?;
+    check_generation(app, generation)?;
     let expires_at = tailscale
         .approve(&device, authorization)
         .await

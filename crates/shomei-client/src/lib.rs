@@ -161,6 +161,17 @@ impl Assertion {
     }
 }
 
+fn tailscale_request(host: Option<&str>) -> Result<serde_json::Value> {
+    ensure!(
+        host.is_none_or(is_tailscale_target),
+        "expected a MagicDNS hostname or Tailscale IP"
+    );
+    Ok(match host {
+        Some(host) => serde_json::json!({ "target": host }),
+        None => serde_json::json!({}),
+    })
+}
+
 /// An approval waiting to be given on another device.
 #[derive(Debug, Deserialize)]
 pub struct RemoteApproval {
@@ -442,23 +453,51 @@ impl Client {
         .context("TCP gateway connection timed out")?
     }
 
-    /// Approves direct Tailscale SSH from this device, requested for `host`.
-    /// On success the device may connect for the gateway's approval window.
-    pub async fn approve_tailscale_ssh(&self, host: &str) -> Result<()> {
+    /// Approves direct Tailscale SSH from this device, requested for `host`
+    /// when the caller has one in mind. On success the device may connect for
+    /// the gateway's approval window.
+    pub async fn approve_tailscale_ssh(&self, host: Option<&str>) -> Result<()> {
+        let request = tailscale_request(host)?;
+        let purpose = match host {
+            Some(host) => format!("Tailscale SSH from this device, requested for {host}"),
+            None => "Tailscale SSH from this device".to_owned(),
+        };
+        let signed = self
+            .sign_challenge("tailscale/start", &request, &purpose)
+            .await?;
+        self.tailscale_approved("tailscale/finish", &signed).await
+    }
+
+    /// Asks for Tailscale SSH from this device to be approved on another
+    /// device, with the key that `identity` records. Show the person the link
+    /// and the code, wait with [`Client::remote_assertion`], and give its
+    /// token to [`Client::tailscale_ssh_with`] from this same device.
+    pub async fn remote_tailscale_approval(
+        &self,
+        host: Option<&str>,
+        identity: &StaticIdentity,
+    ) -> Result<RemoteApproval> {
+        let body = serde_json::json!({
+            "credential": identity.credential_id(),
+            "tailscale": tailscale_request(host)?,
+        });
+        self.post("remote/start", &body).await
+    }
+
+    /// Spends the token of an approval that
+    /// [`Client::remote_tailscale_approval`] asked for. On success this
+    /// device may connect for the gateway's approval window.
+    pub async fn tailscale_ssh_with(&self, token: &str) -> Result<()> {
+        let request = serde_json::json!({ "token": token });
+        self.tailscale_approved("tailscale/remote", &request).await
+    }
+
+    async fn tailscale_approved(&self, step: &str, body: &impl Serialize) -> Result<()> {
         #[derive(Deserialize)]
         struct TailscaleApproval {
             expires_at: u64,
         }
-        ensure!(
-            is_tailscale_target(host),
-            "expected a MagicDNS hostname or Tailscale IP"
-        );
-        let request = serde_json::json!({ "target": host });
-        let purpose = format!("Tailscale SSH from this device, requested for {host}");
-        let signed = self
-            .sign_challenge("tailscale/start", &request, &purpose)
-            .await?;
-        let approval: TailscaleApproval = self.post("tailscale/finish", &signed).await?;
+        let approval: TailscaleApproval = self.post(step, body).await?;
         ensure!(
             approval.expires_at > shomei_core::unix_seconds()?,
             "the Tailscale approval has expired"

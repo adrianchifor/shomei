@@ -180,6 +180,8 @@ pub(super) async fn slow_unknown<T>(result: Result<T, ApiError>) -> Result<T, Ap
 pub(super) struct Start {
     http_destination: Option<url::Url>,
     http_method: Option<String>,
+    /// Ask for Tailscale SSH from the calling device, not for a site.
+    tailscale: Option<super::TailscaleStart>,
     credential: String,
 }
 
@@ -197,21 +199,30 @@ pub(super) async fn start(
         StatusCode::FORBIDDEN,
         "the YubiKey of this command line is not enrolled",
     ))?;
-    let grant = match &body.http_destination {
-        Some(url) => reverse_grant(&app, url, body.http_method)?.ok_or(ApiError(
+    let grant = match (&body.tailscale, &body.http_destination) {
+        (Some(_), Some(_)) => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Tailscale SSH has no HTTP destination",
+            ));
+        }
+        (Some(request), None) if body.http_method.is_none() => {
+            Grant::Tailscale(super::tailscale_caller(&app, peer.0, request).await?)
+        }
+        (None, Some(url)) => reverse_grant(&app, url, body.http_method)?.ok_or(ApiError(
             StatusCode::BAD_REQUEST,
             "a remote approval is for a site behind the gateway",
         ))?,
-        None if body.http_method.is_some() => {
+        _ if body.http_method.is_some() => {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "a method requires an HTTP destination",
             ));
         }
-        None if !app.upstreams.contains_key(&app.canonical) => {
+        _ if !app.upstreams.contains_key(&app.canonical) => {
             return Err(ApiError(StatusCode::BAD_REQUEST, "HTTP relay is disabled"));
         }
-        None => Grant::Http,
+        _ => Grant::Http,
     };
     let (code, secret, check) = app.remotes.open(grant, key, holder, peer.challenge_key())?;
     Ok(Json(serde_json::json!({
@@ -249,6 +260,10 @@ fn describe(app: &App, body: &Link) -> Result<Response, ApiError> {
         } => (
             approval::site_origin(host),
             Some(format!("{method} {target}")),
+        ),
+        Grant::Tailscale(_) => (
+            app.origin.clone(),
+            Some("SSH over Tailscale from the device that asked".to_owned()),
         ),
         _ => (app.origin.clone(), None),
     };
