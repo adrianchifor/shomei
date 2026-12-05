@@ -242,6 +242,8 @@ Shomei verifies a YubiKey, sets a temporary posture attribute on the calling dev
 shomei ssh --tailscale --proxy https://shomei.example.ts.net:8443 ubuntu@deploy.example.ts.net
 ```
 
+Add `--remote` to take the approval from a key on another device, as in [Approve from another device](#approve-from-another-device). The attribute goes on the device that ran the command, not on the one that approved.
+
 ## Rust SDK
 
 The repository is a Cargo workspace. The `shomei` CLI is a thin front end for `shomei-client`, so a Rust service can add that crate from crates.io with `cargo add shomei-client` to approve access and open tunnels itself. Releases publish `shomei-client` and `shomei-core` under the release version. [SDK guide](AGENTS.md#use-the-rust-sdk)

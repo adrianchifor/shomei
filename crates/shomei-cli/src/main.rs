@@ -196,6 +196,9 @@ struct SshArgs {
     /// Approve SSH over Tailscale and connect directly from this device.
     #[arg(long, conflicts_with_all = ["auth_url", "scope", "credentials"])]
     tailscale: bool,
+    /// With --tailscale, take the approval from a YubiKey on another device.
+    #[arg(long, requires = "tailscale")]
+    remote: bool,
     /// PEM trust roots. Localhost can use ~/.shomei/localhost-ca.pem.
     #[arg(long, env = "SHOMEI_CA_FILE")]
     ca_file: Option<PathBuf>,
@@ -339,6 +342,16 @@ fn clear_identity(path: &Path, mut input: impl BufRead, mut output: impl Write) 
     Ok(())
 }
 
+fn show_link(approval: &shomei_client::RemoteApproval) {
+    eprintln!(
+        "Open this link where your YubiKey is, within {} minutes:\n\n  {}\n\n\
+         Approve only if the page shows the code {}.",
+        approval.expires_in / 60,
+        approval.url,
+        approval.check
+    );
+}
+
 async fn sign(args: SignArgs) -> Result<()> {
     let identity_file = args.access.identity.identity_file.clone();
     let client = args.access.client()?;
@@ -356,13 +369,7 @@ async fn sign(args: SignArgs) -> Result<()> {
         let approval = client
             .remote_approval(access, &identity::load(&path)?)
             .await?;
-        eprintln!(
-            "Open this link where your YubiKey is, within {} minutes:\n\n  {}\n\n\
-             Approve only if the page shows the code {}.",
-            approval.expires_in / 60,
-            approval.url,
-            approval.check
-        );
+        show_link(&approval);
         println!("{}", client.remote_assertion(&approval).await?);
         return Ok(());
     }
@@ -429,9 +436,18 @@ async fn run_ssh(mut args: SshArgs) -> Result<()> {
             "expected a MagicDNS hostname or Tailscale IP"
         );
         let origin = identity::resolve_origin(https(&args.proxy)?, None)?;
-        client(origin, args.ca_file.as_deref())?
-            .approve_tailscale_ssh(host)
-            .await?;
+        let client = client(origin, args.ca_file.as_deref())?;
+        if args.remote {
+            let identity = identity::load(&identity::default_path()?)?;
+            let approval = client
+                .remote_tailscale_approval(Some(host), &identity)
+                .await?;
+            show_link(&approval);
+            let token = client.remote_assertion(&approval).await?;
+            client.tailscale_ssh_with(&token).await?;
+        } else {
+            client.approve_tailscale_ssh(Some(host)).await?;
+        }
         openssh.run_tailscale().await?
     } else if args
         .proxy
