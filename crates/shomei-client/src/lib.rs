@@ -455,8 +455,9 @@ impl Client {
 
     /// Approves direct Tailscale SSH from this device, requested for `host`
     /// when the caller has one in mind. On success the device may connect for
-    /// the gateway's approval window.
-    pub async fn approve_tailscale_ssh(&self, host: Option<&str>) -> Result<()> {
+    /// the gateway's approval window. Returns when that window ends, in Unix
+    /// seconds, so a caller can tell later whether to ask again.
+    pub async fn approve_tailscale_ssh(&self, host: Option<&str>) -> Result<u64> {
         let request = tailscale_request(host)?;
         let purpose = match host {
             Some(host) => format!("Tailscale SSH from this device, requested for {host}"),
@@ -486,13 +487,14 @@ impl Client {
 
     /// Spends the token of an approval that
     /// [`Client::remote_tailscale_approval`] asked for. On success this
-    /// device may connect for the gateway's approval window.
-    pub async fn tailscale_ssh_with(&self, token: &str) -> Result<()> {
+    /// device may connect for the gateway's approval window, and the result
+    /// is when that ends, in Unix seconds.
+    pub async fn tailscale_ssh_with(&self, token: &str) -> Result<u64> {
         let request = serde_json::json!({ "token": token });
         self.tailscale_approved("tailscale/remote", &request).await
     }
 
-    async fn tailscale_approved(&self, step: &str, body: &impl Serialize) -> Result<()> {
+    async fn tailscale_approved(&self, step: &str, body: &impl Serialize) -> Result<u64> {
         #[derive(Deserialize)]
         struct TailscaleApproval {
             expires_at: u64,
@@ -502,7 +504,7 @@ impl Client {
             approval.expires_at > shomei_core::unix_seconds()?,
             "the Tailscale approval has expired"
         );
-        Ok(())
+        Ok(approval.expires_at)
     }
 
     async fn sign_challenge(
