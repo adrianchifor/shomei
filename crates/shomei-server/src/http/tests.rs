@@ -1196,7 +1196,7 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
                             "addr=fd7a%3A115c%3Aa1e0%3A%3A52" => ("nSecond", format!("{OTHER}/128")),
                             _ => panic!("unexpected WhoIs query {query}"),
                         };
-                        let body = json!({"Node": { "StableID": id, "Addresses": [address], "User": 123 }, "UserProfile": { "ID": 123 }});
+                        let body = json!({"Node": { "StableID": id, "Addresses": [address], "User": 123 }, "UserProfile": { "ID": 123, "LoginName": "Alice@example.test" }});
                         Ok::<_, std::convert::Infallible>(hyper::Response::new(http_body_util::Full::new(Bytes::from(body.to_string()))))
                     }))
                     .await
@@ -1282,7 +1282,9 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
         .as_mut()
         .unwrap()
         .use_test_api(api_origin);
-    let router = routes(state);
+    let identities = dir.path().join("identities.json");
+    name_key(&state, &identities, Some("alice@example.test"));
+    let router = routes(state.clone());
     let send_as = |path, body, ip: &str| {
         let mut request = post_json(path, body);
         request.extensions_mut().insert(Peer(ip.parse().unwrap()));
@@ -1378,6 +1380,19 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
     assert!(written.try_recv().is_ok());
     assert_eq!(token_requests.load(Ordering::SeqCst), 2);
 
+    // People approve their own devices: a key whose allowlist entry names
+    // someone else, or no one, does not approve this one.
+    for (user, counter) in [(Some("bob@example.test"), 6), (None, 7)] {
+        name_key(&state, &identities, user);
+        let answer = signed_answer(&signer, &json_body(begin().await).await, counter);
+        assert_eq!(
+            send_as(FINISH, answer, LOCAL).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert!(written.try_recv().is_err());
+    }
+    name_key(&state, &identities, Some("alice@example.test"));
+
     // An approval given on another device goes to the device that asked.
     const REMOTE: &str = "/_shomei/api/auth/tailscale/remote";
     let ask =
@@ -1414,7 +1429,7 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
         send_as(REMOTE, spend(&opened), LOCAL).await.status(),
         StatusCode::UNAUTHORIZED
     );
-    approve_link(&router, &signer, &opened["approval"], 6).await;
+    approve_link(&router, &signer, &opened["approval"], 8).await;
     // Another device cannot collect it, and trying spends it.
     assert_eq!(
         send_as(REMOTE, spend(&opened), OTHER).await.status(),
@@ -1428,7 +1443,7 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
 
     let targeted = ask(json!({ "target": TARGET }));
     let opened = json_body(send_as(REMOTE_START, targeted, LOCAL).await).await;
-    approve_link(&router, &signer, &opened["approval"], 7).await;
+    approve_link(&router, &signer, &opened["approval"], 9).await;
     let now = crate::tls::unix_seconds().unwrap();
     let approved = send_as(REMOTE, spend(&opened), LOCAL).await;
     assert_eq!(approved.status(), StatusCode::OK);
@@ -1470,7 +1485,7 @@ async fn tailscale_approval_rejects_the_gateway_and_bounds_api_calls() {
                             "addr=100.64.0.1" => ("nGateway", format!("{GATEWAY}/32")),
                             query => panic!("unexpected WhoIs query {query}"),
                         };
-                        let body = json!({"Node": { "StableID": id, "Addresses": [address], "User": 123 }, "UserProfile": { "ID": 123 }});
+                        let body = json!({"Node": { "StableID": id, "Addresses": [address], "User": 123 }, "UserProfile": { "ID": 123, "LoginName": "Alice@example.test" }});
                         Ok::<_, std::convert::Infallible>(hyper::Response::new(http_body_util::Full::new(Bytes::from(body.to_string()))))
                     }))
                     .await
@@ -1564,6 +1579,11 @@ async fn tailscale_approval_rejects_the_gateway_and_bounds_api_calls() {
         .unwrap();
     tailscale.use_test_api(api_origin);
     tailscale.set_api_timeout(Duration::from_millis(200));
+    name_key(
+        &state,
+        &dir.path().join("identities.json"),
+        Some("alice@example.test"),
+    );
     let router = routes(state.clone());
     let send_as = |path, body, ip: &str| {
         let mut request = post_json(path, body);

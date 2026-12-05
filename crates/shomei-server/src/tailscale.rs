@@ -62,6 +62,14 @@ struct Token {
 pub struct Device {
     id: String,
     owner: u64,
+    login: String,
+}
+
+impl Device {
+    /// Whether the device's owner signs in to the tailnet as `user`.
+    pub fn owned_by(&self, user: &str) -> bool {
+        self.login.eq_ignore_ascii_case(user)
+    }
 }
 
 #[derive(Deserialize)]
@@ -86,9 +94,12 @@ struct Node {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct UserProfile {
     #[serde(rename = "ID")]
     id: u64,
+    #[serde(default)]
+    login_name: String,
 }
 
 impl TailscaleSsh {
@@ -301,6 +312,7 @@ impl WhoIs {
             && node.tags.is_none_or(|tags| tags.is_empty())
             && node.user != 0
             && node.user == self.user_profile.id
+            && !self.user_profile.login_name.is_empty()
             && (1..=128).contains(&node.stable_id.len())
             && node
                 .stable_id
@@ -309,6 +321,7 @@ impl WhoIs {
         .then_some(Device {
             id: node.stable_id,
             owner: node.user,
+            login: self.user_profile.login_name,
         })
     }
 }

@@ -1413,8 +1413,13 @@ async fn tailscale_remote(
     tailscale_approve(&app, peer.0, move |app| app.remotes.take(&body.token)).await
 }
 
+const TAILSCALE_OTHER_USER: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "the YubiKey's user in the allowlist is not the owner of this Tailscale device",
+);
+
 /// Sets the posture attribute on the device at `peer` when `approval` yields
-/// a grant for that device.
+/// a grant for that device from a key of the device's owner.
 async fn tailscale_approve(
     app: &Arc<App>,
     peer: IpAddr,
@@ -1430,9 +1435,14 @@ async fn tailscale_approve(
         .map_err(|_| TAILSCALE_BUSY)?;
     let device = tailscale_device(tailscale, peer).await?;
     let (generation, device) = auth_work(app.clone(), move |app| {
-        let (grant, generation, _) = approval(app)?;
+        let (grant, generation, user) = approval(app)?;
         if !matches!(grant, Grant::Tailscale(approved) if approved == device) {
             return Err(TAILSCALE_OTHER_DEVICE);
+        }
+        // People approve their own devices: the key's user in the allowlist
+        // is the login the device's owner has on the tailnet.
+        if !user.is_some_and(|user| device.owned_by(&user)) {
+            return Err(TAILSCALE_OTHER_USER);
         }
         Ok((generation, device))
     })
