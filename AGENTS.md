@@ -221,7 +221,7 @@ People approve their own devices. Name each key's holder in the allowlist with `
 
 With `--remote` the command prints a link and a code, and the approval comes from a key on another device that can reach the gateway, such as an NFC key at a phone. The gateway approves the device that ran the command, and only that device can collect the approval. The rules of a remote approval apply: the same user's keys only, one link per person, five minutes.
 
-An SDK caller that only wants the device approved, to connect with its own SSH client later, calls `approve_tailscale_ssh(None)`, or `remote_tailscale_approval` and `tailscale_ssh_with` for an approval from another device. The host is optional unless `tailscale_ssh.target` is set.
+An SDK caller that only wants the device approved, to connect with its own SSH client later, calls `approve_tailscale_ssh(None)`, or `remote_tailscale_approval` and `tailscale_ssh_with` for an approval from another device. The host is optional unless `tailscale_ssh.target` is set. Both approval calls return when the approval ends, in Unix seconds, so a caller that keeps it can skip the key until then.
 
 After a successful YubiKey approval, Shomei sets the calling device's attribute for `ttl_seconds` (default 300, range 1 to 432000, which is 5 days) and starts OpenSSH directly to the requested destination. The approval applies to all matching tailnet grants during that window. Removing a YubiKey from the Shomei allowlist blocks new approvals. To revoke an approval early, remove the device's attribute in Tailscale. [Tailscale attribute expiry](https://tailscale.com/docs/features/tailscale-accessbot-jit#set-custom-posture-attributes-by-using-the-api)
 
