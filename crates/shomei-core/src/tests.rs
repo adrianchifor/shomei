@@ -135,3 +135,28 @@ fn the_built_in_policy_trusts_the_older_root_only_when_asked() {
             .all(|model| YUBIKEY_5_MODELS.contains(model))
     );
 }
+
+#[test]
+fn firmware_5_8_models_can_enroll() {
+    // The standard and enterprise profile AAGUIDs of the YubiKey 5 Series
+    // with firmware 5.8, from Yubico's table.
+    for model in [
+        "03012cb7-4fb2-42e7-9e8d-a81f10e2a5e9",
+        "0a357157-9b18-4c8a-920e-d156e972b2f8",
+        "0ebd9f2c-f685-441c-8c3e-a02a234a840a",
+        "eb7ef748-cbe0-4b40-b8f6-07bd2d592d35",
+        "f4ce5fc0-57d3-46f5-a736-efb7d5bc63b5",
+        "3ec9c8d3-a5a7-415b-a7b5-f1d606368d3f",
+        "41e39911-c669-4811-b860-c6ad0b411b96",
+        "524de2de-982f-49b4-a769-2b5e3b73ad79",
+        "9a3f2abd-a73d-439c-9ee7-1b53a857eaa7",
+        "c3479970-e58a-4f70-836f-853bf42fb063",
+    ] {
+        assert!(
+            provisioning_model(Uuid::parse_str(model).unwrap()),
+            "{model}"
+        );
+        // The older root never attests them, even when it is allowed.
+        assert!(!YUBIKEY_5_7_MODELS.contains(&model), "{model}");
+    }
+}

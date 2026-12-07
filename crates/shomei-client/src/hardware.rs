@@ -12,6 +12,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use tokio::{task::block_in_place, time::timeout};
 use url::Url;
+use uuid::Uuid;
 use webauthn_authenticator_rs::{
     WebauthnAuthenticator,
     ctap2::CtapAuthenticator,
@@ -99,7 +100,35 @@ impl UiCallback for Ui {
     fn cable_status_update(&self, _: CableState) {}
 }
 
-async fn usb_key(ui: &Ui) -> Result<Option<CtapAuthenticator<'_, USBToken, Ui>>> {
+/// The FIDO2 devices a search passed over, to say why it found no key.
+#[derive(Debug, Default)]
+struct Skipped {
+    /// Devices that did not answer when opened.
+    silent: usize,
+    /// The first device that answered with a model outside the supported list.
+    other_model: Option<Uuid>,
+}
+
+impl Skipped {
+    /// What to tell the person when no supported key was found.
+    fn advice(&self) -> String {
+        if let Some(model) = self.other_model {
+            format!(
+                "the connected FIDO2 key (AAGUID {model}) is not a supported YubiKey 5 model. \
+                 {CONNECT_FIDO2}"
+            )
+        } else if self.silent > 0 {
+            "a FIDO2 key is connected but did not answer. Another application may be using it: \
+             close any passkey or security key prompt in a browser or a password manager, \
+             reconnect the key and try again"
+                .to_owned()
+        } else {
+            CONNECT_FIDO2.to_owned()
+        }
+    }
+}
+
+async fn usb_key(ui: &Ui) -> Result<(Option<CtapAuthenticator<'_, USBToken, Ui>>, Skipped)> {
     let transport = USBTransport::new()
         .await
         .context("initialize USB FIDO2 transport")?;
@@ -108,18 +137,23 @@ async fn usb_key(ui: &Ui) -> Result<Option<CtapAuthenticator<'_, USBToken, Ui>>>
         .await
         .context("enumerate USB FIDO2 devices")?;
     let mut key = None;
+    let mut skipped = Skipped::default();
     for token in tokens {
         let Ok(Some(candidate)) =
             timeout(Duration::from_secs(3), CtapAuthenticator::new(token, ui)).await
         else {
+            skipped.silent += 1;
             continue;
         };
-        if candidate.get_info().aaguid.is_some_and(provisioning_model) {
+        let model = candidate.get_info().aaguid;
+        if model.is_some_and(provisioning_model) {
             ensure!(key.is_none(), "connect only one supported YubiKey");
             key = Some(candidate);
+        } else {
+            skipped.other_model = skipped.other_model.or(model);
         }
     }
-    Ok(key)
+    Ok((key, skipped))
 }
 
 pub(crate) async fn register(
@@ -133,11 +167,13 @@ pub(crate) async fn register(
         return block_in_place(|| u2f::register(origin, options, prompt.as_ref()));
     }
     let ui = Ui::new(prompt);
-    let mut key = usb_key(&ui).await?.with_context(|| {
+    let (key, skipped) = usb_key(&ui).await?;
+    let mut key = key.with_context(|| {
+        let advice = skipped.advice();
         if origin.domain() == Some("localhost") {
-            format!("{CONNECT_FIDO2}. For a YubiKey 4 on localhost, run shomei init --u2f")
+            format!("{advice}. For a YubiKey 4 on localhost, run shomei init --u2f")
         } else {
-            CONNECT_FIDO2.to_owned()
+            advice
         }
     })?;
     if key.get_info().get_option("clientPin") == Some(false) {
@@ -176,7 +212,7 @@ pub(crate) async fn authenticate(
         "unexpected WebAuthn user verification policy"
     );
     let ui = Ui::new(prompt);
-    let key = usb_key(&ui).await?;
+    let (key, skipped) = usb_key(&ui).await?;
     if key.is_none() && options.public_key.user_verification == UserVerificationPolicy::Preferred {
         ensure!(
             origin.domain() == Some("localhost"),
@@ -184,7 +220,7 @@ pub(crate) async fn authenticate(
         );
         return block_in_place(|| u2f::authenticate(origin, options, prompt.as_ref()));
     }
-    let mut key = key.context(CONNECT_FIDO2)?;
+    let mut key = key.with_context(|| skipped.advice())?;
     options.public_key.user_verification = UserVerificationPolicy::Required;
     let response = block_in_place(|| key.do_authentication(origin, options))
         .context("sign the gateway challenge with your YubiKey")?;
@@ -198,4 +234,30 @@ pub(crate) async fn authenticate(
         "the YubiKey response requires presence and user verification"
     );
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_key_is_explained_by_what_was_connected() {
+        assert_eq!(Skipped::default().advice(), CONNECT_FIDO2);
+        let busy = Skipped {
+            silent: 1,
+            other_model: None,
+        };
+        assert!(
+            busy.advice()
+                .contains("Another application may be using it")
+        );
+        // A key that answered says more than one that did not.
+        let model = Uuid::from_u128(7);
+        let other = Skipped {
+            silent: 1,
+            other_model: Some(model),
+        };
+        assert!(other.advice().contains(&model.to_string()));
+        assert!(other.advice().contains("not a supported YubiKey 5 model"));
+    }
 }
