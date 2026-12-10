@@ -85,6 +85,11 @@ impl StaticIdentity {
         &self.attestation.id
     }
 
+    /// The key's credential ID, as the bytes a gateway lists in a challenge.
+    pub fn credential(&self) -> &[u8] {
+        self.attestation.raw_id.as_ref()
+    }
+
     /// Whether a gateway needs `allow_older_yubikey_5` to accept this key.
     pub fn needs_older_yubikey_5(&self) -> bool {
         crate::attested_by_older_root(&self.attestation)

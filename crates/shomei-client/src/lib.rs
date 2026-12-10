@@ -199,6 +199,8 @@ pub struct Client {
     roots: RootCertStore,
     http: HttpClient<HttpsConnector<HttpConnector>, Full<Bytes>>,
     prompt: Arc<dyn Prompt>,
+    /// The credential of the key this client signs with, when it was named.
+    own: Option<Arc<[u8]>>,
 }
 
 impl Client {
@@ -223,7 +225,20 @@ impl Client {
             roots,
             http,
             prompt,
+            own: None,
         })
+    }
+
+    /// Names the enrolled key this client signs with.
+    ///
+    /// A gateway lists every enrolled key in a challenge, and a YubiKey takes
+    /// only a few credentials in one request (eight on a YubiKey 5). Past that
+    /// number the client asks the YubiKey for this key alone, so a gateway can
+    /// hold any number of keys. Without it, signing fails once the gateway
+    /// lists more keys than the YubiKey takes.
+    pub fn with_identity(mut self, identity: &StaticIdentity) -> Self {
+        self.own = Some(identity.credential().into());
+        self
     }
 
     pub fn origin(&self) -> &Url {
@@ -520,8 +535,13 @@ impl Client {
         );
         self.prompt
             .approving(&self.origin.origin().ascii_serialization(), purpose);
-        let credential =
-            hardware::authenticate(self.origin.clone(), started.options, &self.prompt).await?;
+        let credential = hardware::authenticate(
+            self.origin.clone(),
+            started.options,
+            self.own.as_deref(),
+            &self.prompt,
+        )
+        .await?;
         Ok(Assertion {
             challenge_id: started.challenge_id,
             credential,
