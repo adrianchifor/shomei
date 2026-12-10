@@ -192,29 +192,31 @@ pub(crate) async fn register(
     Ok(response)
 }
 
-/// Asks the key for this machine's credential and no other.
+/// Fits the credentials a gateway lists to what the key takes in one request.
 ///
-/// The gateway lists every enrolled key in a challenge. With `own`, the
-/// credential this machine enrolled, only that one goes to the key: the key
-/// holds no other, and the gateway checks the answer against every enrolled
-/// key either way. Without it the list goes to the key as it is, which a
-/// YubiKey refuses once the list is longer than the limit it reports.
+/// A gateway that was told which key asks lists that person's keys, and the
+/// list goes to the key as it is. One that was not, or that predates being
+/// told, lists every enrolled key, and a YubiKey refuses a list longer than
+/// the limit it reports. Past that limit only `own`, this machine's
+/// credential, is asked for: the gateway checks the answer against every
+/// enrolled key either way.
 fn narrow(
     listed: &mut Vec<AllowCredentials>,
     limit: Option<u32>,
     own: Option<&[u8]>,
 ) -> Result<()> {
-    let count = listed.len();
-    let Some(own) = own else {
-        if let Some(limit) = limit.map(|limit| limit as usize)
-            && count > limit
-        {
-            anyhow::bail!(
-                "the gateway lists {count} enrolled keys and this YubiKey takes {limit} at a time. \
-                 Sign in where this key's identity file is, so that only its own credential is asked for"
-            );
-        }
+    let Some(limit) = limit.map(|limit| limit as usize) else {
         return Ok(());
+    };
+    let count = listed.len();
+    if count <= limit {
+        return Ok(());
+    }
+    let Some(own) = own else {
+        anyhow::bail!(
+            "the gateway lists {count} enrolled keys and this YubiKey takes {limit} at a time. \
+             Sign in where this key's identity file is, so that the gateway lists its holder's keys alone"
+        );
     };
     listed.retain(|credential| credential.id == own);
     ensure!(
@@ -289,31 +291,31 @@ mod tests {
     }
 
     #[test]
-    fn the_key_is_asked_for_this_machines_credential_alone() {
+    fn a_list_longer_than_the_key_takes_is_narrowed_to_this_machines_key() {
         let own = vec![5; 16];
-        // Whatever the key's limit, and however many keys the gateway lists.
-        for (count, limit) in [(8, Some(8)), (30, Some(8)), (30, None)] {
-            let mut list = listed(count);
-            narrow(&mut list, limit, Some(&own)).unwrap();
-            assert_eq!(list.len(), 1);
-            assert_eq!(list[0].id, own);
+        // A list the key takes goes to it whole, so that any key of the
+        // person can answer; so does any list for a key that reports no limit.
+        for (count, limit) in [(8, Some(8)), (3, Some(8)), (30, None)] {
+            for own in [Some(own.as_slice()), None] {
+                let mut list = listed(count);
+                narrow(&mut list, limit, own).unwrap();
+                assert_eq!(list.len(), usize::from(count));
+            }
         }
-        let absent = narrow(&mut listed(3), Some(8), Some(&[99; 16])).unwrap_err();
-        assert!(
-            absent.to_string().contains("not among the 3 keys"),
-            "{absent}"
-        );
+        let mut list = listed(30);
+        narrow(&mut list, Some(8), Some(&own)).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, own);
 
-        // With no identity named the list is untouched, up to the key's limit.
-        for (count, limit) in [(8, Some(8)), (30, None)] {
-            let mut list = listed(count);
-            narrow(&mut list, limit, None).unwrap();
-            assert_eq!(list.len(), usize::from(count));
-        }
         let unknown = narrow(&mut listed(9), Some(8), None).unwrap_err();
         assert!(
             unknown.to_string().contains("takes 8 at a time"),
             "{unknown}"
+        );
+        let absent = narrow(&mut listed(9), Some(8), Some(&[99; 16])).unwrap_err();
+        assert!(
+            absent.to_string().contains("not among the 9 keys"),
+            "{absent}"
         );
     }
 

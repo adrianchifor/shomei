@@ -17,7 +17,7 @@ async fn approve(prompt: Arc<dyn Prompt>) -> anyhow::Result<String> {
 }
 ```
 
-A gateway lists every enrolled key in a challenge, and a YubiKey takes eight in one request. Name the key this machine enrolled with `client.with_identity(&identity)`, where `identity` comes from `shomei_client::identity::load`: the client then asks the YubiKey for that key alone, however many the gateway holds. Without it, signing fails once the gateway holds more than eight.
+A gateway lists every enrolled key in a challenge unless it is told who asks, and a YubiKey takes eight in one request. Name the key this machine enrolled with `client.with_identity(&identity)`, where `identity` comes from `shomei_client::identity::load`: the gateway then lists that key and the others of the same user, so any of that person's keys can answer, however many keys the gateway holds. Without it, signing fails once the gateway holds more than eight.
 
 Implement `Prompt` to ask for the PIN and announce the touch. Calls to the key block, so use Tokio's multi-threaded runtime. On Linux, building needs `libudev-dev` and `clang`.
 
