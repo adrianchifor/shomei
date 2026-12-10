@@ -231,11 +231,12 @@ impl Client {
 
     /// Names the enrolled key this client signs with.
     ///
-    /// A gateway lists every enrolled key in a challenge, and a YubiKey takes
-    /// only a few credentials in one request (eight on a YubiKey 5). Past that
-    /// number the client asks the YubiKey for this key alone, so a gateway can
-    /// hold any number of keys. Without it, signing fails once the gateway
-    /// lists more keys than the YubiKey takes.
+    /// A gateway lists every enrolled key in a challenge. With an identity
+    /// the client asks the YubiKey for that key alone, however many the
+    /// gateway holds, and refuses early when the gateway does not list it.
+    /// Without one the whole list goes to the YubiKey, which takes only a few
+    /// credentials in one request (eight on a YubiKey 5), so signing fails
+    /// once the gateway holds more keys than that.
     pub fn with_identity(mut self, identity: &StaticIdentity) -> Self {
         self.own = Some(identity.credential().into());
         self

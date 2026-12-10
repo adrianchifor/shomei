@@ -192,30 +192,29 @@ pub(crate) async fn register(
     Ok(response)
 }
 
-/// Fits the credentials a gateway lists to what the key takes in one request.
+/// Asks the key for this machine's credential and no other.
 ///
-/// The gateway lists every enrolled key, and a YubiKey refuses a longer list
-/// than it reports as its limit. Up to that limit the list goes to the key as
-/// it is. Past it only `own`, this machine's credential, is asked for: the
-/// key holds no other, and the gateway checks the answer against every
-/// enrolled key either way.
+/// The gateway lists every enrolled key in a challenge. With `own`, the
+/// credential this machine enrolled, only that one goes to the key: the key
+/// holds no other, and the gateway checks the answer against every enrolled
+/// key either way. Without it the list goes to the key as it is, which a
+/// YubiKey refuses once the list is longer than the limit it reports.
 fn narrow(
     listed: &mut Vec<AllowCredentials>,
     limit: Option<u32>,
     own: Option<&[u8]>,
 ) -> Result<()> {
-    let Some(limit) = limit.map(|limit| limit as usize) else {
-        return Ok(());
-    };
     let count = listed.len();
-    if count <= limit {
-        return Ok(());
-    }
     let Some(own) = own else {
-        anyhow::bail!(
-            "the gateway lists {count} enrolled keys and this YubiKey takes {limit} at a time. \
-             Sign in where this key's identity file is, so that only its own credential is asked for"
-        );
+        if let Some(limit) = limit.map(|limit| limit as usize)
+            && count > limit
+        {
+            anyhow::bail!(
+                "the gateway lists {count} enrolled keys and this YubiKey takes {limit} at a time. \
+                 Sign in where this key's identity file is, so that only its own credential is asked for"
+            );
+        }
+        return Ok(());
     };
     listed.retain(|credential| credential.id == own);
     ensure!(
@@ -290,28 +289,31 @@ mod tests {
     }
 
     #[test]
-    fn a_list_longer_than_the_key_takes_is_narrowed_to_this_machines_key() {
+    fn the_key_is_asked_for_this_machines_credential_alone() {
         let own = vec![5; 16];
-        // Up to the key's limit, and with a key that reports none, the list is untouched.
-        for (count, limit) in [(8, Some(8)), (3, Some(8)), (30, None)] {
+        // Whatever the key's limit, and however many keys the gateway lists.
+        for (count, limit) in [(8, Some(8)), (30, Some(8)), (30, None)] {
             let mut list = listed(count);
             narrow(&mut list, limit, Some(&own)).unwrap();
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].id, own);
+        }
+        let absent = narrow(&mut listed(3), Some(8), Some(&[99; 16])).unwrap_err();
+        assert!(
+            absent.to_string().contains("not among the 3 keys"),
+            "{absent}"
+        );
+
+        // With no identity named the list is untouched, up to the key's limit.
+        for (count, limit) in [(8, Some(8)), (30, None)] {
+            let mut list = listed(count);
+            narrow(&mut list, limit, None).unwrap();
             assert_eq!(list.len(), usize::from(count));
         }
-        let mut list = listed(30);
-        narrow(&mut list, Some(8), Some(&own)).unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].id, own);
-
         let unknown = narrow(&mut listed(9), Some(8), None).unwrap_err();
         assert!(
             unknown.to_string().contains("takes 8 at a time"),
             "{unknown}"
-        );
-        let absent = narrow(&mut listed(9), Some(8), Some(&[99; 16])).unwrap_err();
-        assert!(
-            absent.to_string().contains("not among the 9 keys"),
-            "{absent}"
         );
     }
 

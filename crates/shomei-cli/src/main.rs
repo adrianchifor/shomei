@@ -261,7 +261,7 @@ fn client(origin: Url, ca_file: Option<&Path>) -> Result<Client> {
 }
 
 /// Tells the client which key this machine enrolled, when it enrolled one for
-/// this gateway, so that a gateway with many keys asks the YubiKey for it alone.
+/// this gateway, so that the YubiKey is asked for that key alone.
 fn with_local_identity(client: Client) -> Client {
     let own = identity::default_path()
         .ok()
