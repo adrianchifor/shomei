@@ -116,7 +116,7 @@ With `protected_paths`, only requests to protected paths carry the headers. Omit
 
 To match the pages to a product, set any of `title`, `logo`, and `background` under `[ui]`. `title` replaces "Shomei auth proxy" as the sign-in page's heading and tab title. `logo` is a PNG file of up to 1 MiB that replaces the seal on the sign-in page, the approval prompt, and the page icon. `background` is a color such as `#f4f1ea`; the text switches between light and dark to stay readable on it. The key prompt's own wording and the link to the source stay as they are.
 
-For a custom WebAuthn client, `POST {}` as JSON to `/_shomei/api/auth/start`. Pass the returned `publicKey` options to `navigator.credentials.get` after decoding the challenge and credential IDs. Serialize the result as WebAuthn JSON. Submit `{challenge_id, credential}` to `/_shomei/api/auth/finish` to create a session, or send that JSON as base64url without padding in `Authorization: Shomei <assertion>` on the intended upstream request. Each challenge can be used once. [WebAuthn helper](assets/webauthn.js)
+For a custom WebAuthn client, `POST {}` as JSON to `/_shomei/api/auth/start`. A client that knows which enrolled key it holds can send `{"credential": "<credential ID, base64url>"}`: the challenge then lists that key and the others of its user, not every enrolled key. Pass the returned `publicKey` options to `navigator.credentials.get` after decoding the challenge and credential IDs. Serialize the result as WebAuthn JSON. Submit `{challenge_id, credential}` to `/_shomei/api/auth/finish` to create a session, or send that JSON as base64url without padding in `Authorization: Shomei <assertion>` on the intended upstream request. Each challenge can be used once. [WebAuthn helper](assets/webauthn.js)
 
 Agents can obtain a one-use assertion with `shomei sign`. It approves any path on that host unless you pass `-X METHOD` and the full URL, which binds it to that one request and issues no session. The CLI prints what the touch approves. The following example calls a read endpoint and saves the returned cookie for later requests to the same gateway.
 
@@ -281,6 +281,8 @@ fn client(origin: Url, ca_file: Option<&Path>) -> Result<Client> {
     Client::new(origin, roots, Arc::new(Operator))
 }
 ```
+
+A gateway lists every enrolled key in a challenge unless it is told who asks, and a YubiKey takes eight in one request. Call `client.with_identity(&identity)` with the identity this machine enrolled (`identity::load`): the gateway then lists that key and the others of the same user, however many keys it holds. Without it, signing fails once the gateway holds more than eight, with an error that says so.
 
 Build the origin with `https_origin("https://gateway.example.com:8443")`. It must equal the gateway's `origin` setting, port included. `trust_roots` uses the PEM file you pass, or the public web roots when you pass none. Keep one `Client` per gateway. It is cheap to clone and can be shared across tasks.
 

@@ -25,7 +25,7 @@ use webauthn_rs::prelude::{
     CreationChallengeResponse, PublicKeyCredential, RegisterPublicKeyCredential,
     RequestChallengeResponse,
 };
-use webauthn_rs_proto::UserVerificationPolicy;
+use webauthn_rs_proto::{AllowCredentials, UserVerificationPolicy};
 use zeroize::Zeroizing;
 
 use shomei_core::provisioning_model;
@@ -192,9 +192,44 @@ pub(crate) async fn register(
     Ok(response)
 }
 
+/// Fits the credentials a gateway lists to what the key takes in one request.
+///
+/// A gateway that was told which key asks lists that person's keys, and the
+/// list goes to the key as it is. One that was not, or that predates being
+/// told, lists every enrolled key, and a YubiKey refuses a list longer than
+/// the limit it reports. Past that limit only `own`, this machine's
+/// credential, is asked for: the gateway checks the answer against every
+/// enrolled key either way.
+fn narrow(
+    listed: &mut Vec<AllowCredentials>,
+    limit: Option<u32>,
+    own: Option<&[u8]>,
+) -> Result<()> {
+    let Some(limit) = limit.map(|limit| limit as usize) else {
+        return Ok(());
+    };
+    let count = listed.len();
+    if count <= limit {
+        return Ok(());
+    }
+    let Some(own) = own else {
+        anyhow::bail!(
+            "the gateway lists {count} enrolled keys and this YubiKey takes {limit} at a time. \
+             Sign in where this key's identity file is, so that the gateway lists its holder's keys alone"
+        );
+    };
+    listed.retain(|credential| credential.id == own);
+    ensure!(
+        !listed.is_empty(),
+        "the YubiKey identity on this machine is not among the {count} keys the gateway lists"
+    );
+    Ok(())
+}
+
 pub(crate) async fn authenticate(
     origin: Url,
     mut options: RequestChallengeResponse,
+    own: Option<&[u8]>,
     prompt: &Arc<dyn Prompt>,
 ) -> Result<PublicKeyCredential> {
     if options.public_key.user_verification == UserVerificationPolicy::Discouraged_DO_NOT_USE {
@@ -221,6 +256,11 @@ pub(crate) async fn authenticate(
         return block_in_place(|| u2f::authenticate(origin, options, prompt.as_ref()));
     }
     let mut key = key.with_context(|| skipped.advice())?;
+    narrow(
+        &mut options.public_key.allow_credentials,
+        key.get_info().max_cred_count_in_list,
+        own,
+    )?;
     options.public_key.user_verification = UserVerificationPolicy::Required;
     let response = block_in_place(|| key.do_authentication(origin, options))
         .context("sign the gateway challenge with your YubiKey")?;
@@ -239,6 +279,45 @@ pub(crate) async fn authenticate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn listed(count: u8) -> Vec<AllowCredentials> {
+        (0..count)
+            .map(|id| AllowCredentials {
+                type_: "public-key".into(),
+                id: vec![id; 16],
+                transports: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_list_longer_than_the_key_takes_is_narrowed_to_this_machines_key() {
+        let own = vec![5; 16];
+        // A list the key takes goes to it whole, so that any key of the
+        // person can answer; so does any list for a key that reports no limit.
+        for (count, limit) in [(8, Some(8)), (3, Some(8)), (30, None)] {
+            for own in [Some(own.as_slice()), None] {
+                let mut list = listed(count);
+                narrow(&mut list, limit, own).unwrap();
+                assert_eq!(list.len(), usize::from(count));
+            }
+        }
+        let mut list = listed(30);
+        narrow(&mut list, Some(8), Some(&own)).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, own);
+
+        let unknown = narrow(&mut listed(9), Some(8), None).unwrap_err();
+        assert!(
+            unknown.to_string().contains("takes 8 at a time"),
+            "{unknown}"
+        );
+        let absent = narrow(&mut listed(9), Some(8), Some(&[99; 16])).unwrap_err();
+        assert!(
+            absent.to_string().contains("not among the 9 keys"),
+            "{absent}"
+        );
+    }
 
     #[test]
     fn a_missing_key_is_explained_by_what_was_connected() {

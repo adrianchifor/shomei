@@ -199,6 +199,9 @@ pub struct Client {
     roots: RootCertStore,
     http: HttpClient<HttpsConnector<HttpConnector>, Full<Bytes>>,
     prompt: Arc<dyn Prompt>,
+    /// The key this client signs with, when it was named: its credential ID
+    /// as the gateway reads it, and as a challenge lists it.
+    own: Option<(Arc<str>, Arc<[u8]>)>,
 }
 
 impl Client {
@@ -223,7 +226,25 @@ impl Client {
             roots,
             http,
             prompt,
+            own: None,
         })
+    }
+
+    /// Names the enrolled key this client signs with.
+    ///
+    /// A gateway lists every enrolled key in a challenge unless it is told
+    /// who asks. With an identity the client tells it, and the challenge then
+    /// lists that key and the others of the same user, however many keys the
+    /// gateway holds: any of that person's keys can answer. Without one the
+    /// whole list goes to the YubiKey, which takes only a few credentials in
+    /// one request (eight on a YubiKey 5), so signing fails once the gateway
+    /// holds more keys than that.
+    pub fn with_identity(mut self, identity: &StaticIdentity) -> Self {
+        self.own = Some((
+            identity.credential_id().into(),
+            identity.credential().into(),
+        ));
+        self
     }
 
     pub fn origin(&self) -> &Url {
@@ -513,15 +534,26 @@ impl Client {
         body: &impl Serialize,
         purpose: &str,
     ) -> Result<Assertion> {
-        let started: Started = self.post(step, body).await?;
+        // Tell the gateway which key asks, so that it lists that person's
+        // keys and not every enrolled one.
+        let mut body = serde_json::to_value(body)?;
+        if let (Some((id, _)), Some(fields)) = (&self.own, body.as_object_mut()) {
+            fields.insert("credential".into(), id.as_ref().into());
+        }
+        let started: Started = self.post(step, &body).await?;
         ensure!(
             self.origin.domain() == Some(started.options.public_key.rp_id.as_str()),
             "gateway returned a different WebAuthn relying party"
         );
         self.prompt
             .approving(&self.origin.origin().ascii_serialization(), purpose);
-        let credential =
-            hardware::authenticate(self.origin.clone(), started.options, &self.prompt).await?;
+        let credential = hardware::authenticate(
+            self.origin.clone(),
+            started.options,
+            self.own.as_ref().map(|(_, credential)| credential.as_ref()),
+            &self.prompt,
+        )
+        .await?;
         Ok(Assertion {
             challenge_id: started.challenge_id,
             credential,

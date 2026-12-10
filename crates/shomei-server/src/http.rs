@@ -45,7 +45,7 @@ use serde::Deserialize;
 use tokio::{net::TcpStream, sync::Semaphore, time::timeout};
 use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
-use webauthn_rs::prelude::PublicKeyCredential;
+use webauthn_rs::prelude::{CredentialID, PublicKeyCredential};
 
 use crate::{
     Capacity, Slot, accept_tls,
@@ -859,6 +859,15 @@ struct LoginStart {
     browser_login: Option<BrowserQuery>,
     browser_approval: Option<approval::Start>,
     remote_approval: Option<String>,
+    /// The enrolled key that asks, as its credential ID. The challenge then
+    /// lists that key and the others of its user, not every enrolled key.
+    credential: Option<String>,
+}
+
+/// The key a command line says it holds. One that is not enrolled matches no
+/// key, so the challenge is refused as for an empty allowlist.
+fn asking_key(credential: Option<String>) -> Option<CredentialID> {
+    credential.map(|id| URL_SAFE_NO_PAD.decode(id).unwrap_or_default())
 }
 
 const REMOTE_ORIGIN: ApiError = ApiError(
@@ -1030,9 +1039,16 @@ async fn login_start(
                     .start_login(Grant::BrowserLogin { host, next }, peer)?,
             ));
         }
+        let holder = asking_key(body.credential.take());
         if let Some(url) = body.http_destination.take() {
             match reverse_grant(app, &url, body.http_method.take())? {
-                Some(grant) => return Ok(Json(app.auth.start_login(grant, peer)?)),
+                Some(grant) => {
+                    return Ok(Json(app.auth.start_login_with(
+                        grant,
+                        peer,
+                        holder.as_ref(),
+                    )?));
+                }
                 None => body.forward = true,
             }
         }
@@ -1058,9 +1074,11 @@ async fn login_start(
                         StatusCode::BAD_REQUEST,
                         "invalid P-256 client CSR",
                     ))?;
-                return Ok(Json(
-                    app.auth.start_login(Grant::Forward { key, scope }, peer)?,
-                ));
+                return Ok(Json(app.auth.start_login_with(
+                    Grant::Forward { key, scope },
+                    peer,
+                    holder.as_ref(),
+                )?));
             }
             if endpoint.port == 22
                 && app
@@ -1120,7 +1138,11 @@ async fn login_start(
                     "HTTP forward proxy is disabled",
                 ));
             };
-            return Ok(Json(app.auth.start_login(grant, peer)?));
+            return Ok(Json(app.auth.start_login_with(
+                grant,
+                peer,
+                holder.as_ref(),
+            )?));
         }
         let grant =
             match body.client_csr_pem {
@@ -1158,7 +1180,11 @@ async fn login_start(
                 }
                 None => Grant::Http,
             };
-        Ok(Json(app.auth.start_login(grant, peer)?))
+        Ok(Json(app.auth.start_login_with(
+            grant,
+            peer,
+            holder.as_ref(),
+        )?))
     })
     .await
 }
@@ -1321,6 +1347,8 @@ struct TailscaleStart {
     /// The host the caller means to reach. The approval is for the device,
     /// so a caller that names no host is asking for the same thing.
     target: Option<String>,
+    /// The enrolled key that asks, as in a sign-in.
+    credential: Option<String>,
 }
 
 /// The tailnet device at `peer`, if tailscaled knows it as a person's own.
@@ -1369,12 +1397,14 @@ async fn tailscale_caller(
 async fn tailscale_start(
     State(app): State<Arc<App>>,
     Extension(peer): Extension<Peer>,
-    Json(body): Json<TailscaleStart>,
+    Json(mut body): Json<TailscaleStart>,
 ) -> Result<impl IntoResponse, ApiError> {
     let device = tailscale_caller(&app, peer.0, &body).await?;
+    let holder = asking_key(body.credential.take());
     let challenge = auth_work(app.clone(), move |app| {
         app.auth.check_challenge_capacity(peer.0)?;
-        app.auth.start_login(Grant::Tailscale(device), peer.0)
+        app.auth
+            .start_login_with(Grant::Tailscale(device), peer.0, holder.as_ref())
     })
     .await?;
     Ok(Json(challenge))

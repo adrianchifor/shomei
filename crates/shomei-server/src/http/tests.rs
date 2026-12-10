@@ -2295,6 +2295,38 @@ async fn user_headers_follow_their_file_without_a_restart() {
     assert_eq!(as_alice().await, "alice@example.test|-");
 }
 
+/// A command line that says which key it holds gets a challenge for that
+/// key's holder. `auth::tests` covers which keys that is.
+#[tokio::test]
+async fn a_sign_in_that_names_its_key_is_challenged_for_that_key() {
+    let (_state, router, signer, _identities, _dir) = identity_gateway("").await;
+    let stranger = URL_SAFE_NO_PAD.encode([7; 32]);
+    for start in [
+        "/_shomei/api/auth/start",
+        "/_shomei/api/auth/tailscale/start",
+    ] {
+        let named = json!({ "credential": signer.credential() });
+        let started = send(&router, post_json(start, named)).await;
+        if start.ends_with("tailscale/start") {
+            // This gateway approves no Tailscale SSH; the field is still read.
+            assert_eq!(started.status(), StatusCode::NOT_FOUND);
+            continue;
+        }
+        assert_eq!(started.status(), StatusCode::OK);
+        let started = json_body(started).await;
+        let allowed = started["publicKey"]["allowCredentials"].as_array().unwrap();
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0]["id"], signer.credential());
+        let signed = signed_answer(&signer, &started, 1);
+        let finished = send(&router, post_json("/_shomei/api/auth/finish", signed)).await;
+        assert_eq!(finished.status(), StatusCode::OK);
+
+        // A key that is not enrolled is refused like an empty allowlist.
+        let unknown = send(&router, post_json(start, json!({ "credential": stranger }))).await;
+        assert_eq!(unknown.status(), StatusCode::FORBIDDEN);
+    }
+}
+
 fn from_gateway_page(mut request: Request) -> Request {
     let headers = request.headers_mut();
     headers.insert(ORIGIN, HeaderValue::from_static("https://localhost:8443"));

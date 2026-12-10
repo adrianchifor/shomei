@@ -256,7 +256,22 @@ fn prompt() -> Arc<dyn Prompt> {
 
 fn client(origin: Url, ca_file: Option<&Path>) -> Result<Client> {
     let roots = trust_roots(&origin, ca_file)?;
-    Client::new(origin, roots, prompt())
+    let client = Client::new(origin, roots, prompt())?;
+    Ok(with_local_identity(client))
+}
+
+/// Tells the client which key this machine enrolled, when it enrolled one for
+/// this gateway, so that the gateway lists that person's keys and no others.
+fn with_local_identity(client: Client) -> Client {
+    let own = identity::default_path()
+        .ok()
+        .filter(|path| path.exists())
+        .and_then(|path| identity::load(&path).ok())
+        .filter(|identity| identity.origin == *client.origin());
+    match own {
+        Some(identity) => client.with_identity(&identity),
+        None => client,
+    }
 }
 
 #[tokio::main]
