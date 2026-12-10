@@ -271,7 +271,11 @@ jobs:
             -e "s/^version = \"[^\"]+\"$/version = \"$RELEASE_TAG\"/" \
             -e "s/^(shomei-(core|client) = \{ path = \"[^\"]+\", version = )\"=[^\"]+\"/\1\"=$RELEASE_TAG\"/" \
             Cargo.toml
-          if [[ "$(grep -c "version = \"=\?$RELEASE_TAG\"" Cargo.toml)" != 3 ]]; then
+          # Check the three lines by what they are, not by the version alone:
+          # a dependency pinned to the same number as the tag would be counted too.
+          own="$(grep -cFx "version = \"$RELEASE_TAG\"" Cargo.toml || true)"
+          sdk="$(grep -E '^shomei-(core|client) = ' Cargo.toml | grep -cF "version = \"=$RELEASE_TAG\"" || true)"
+          if [[ "$own" != 1 || "$sdk" != 2 ]]; then
             echo "::error::could not set the crate versions to $RELEASE_TAG"
             exit 1
           fi
