@@ -17,6 +17,8 @@ async fn approve(prompt: Arc<dyn Prompt>) -> anyhow::Result<String> {
 }
 ```
 
+A gateway lists every enrolled key in a challenge, and a YubiKey takes eight in one request. When the gateway may hold more keys than that, name the key this machine enrolled with `client.with_identity(&identity)`, where `identity` comes from `shomei_client::identity::load`: past the limit the client then asks the YubiKey for that key alone.
+
 Implement `Prompt` to ask for the PIN and announce the touch. Calls to the key block, so use Tokio's multi-threaded runtime. On Linux, building needs `libudev-dev` and `clang`.
 
 Use the same release of this crate and the gateway. [Integration guide](https://github.com/adrianchifor/shomei/blob/main/AGENTS.md#use-the-rust-sdk)

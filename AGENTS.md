@@ -282,6 +282,8 @@ fn client(origin: Url, ca_file: Option<&Path>) -> Result<Client> {
 }
 ```
 
+A gateway lists every enrolled key in a challenge, and a YubiKey takes eight in one request. For a gateway that may hold more, call `client.with_identity(&identity)` with the identity this machine enrolled (`identity::load`). Past the limit the client then asks the YubiKey for that key alone; without it, signing fails with an error that says so.
+
 Build the origin with `https_origin("https://gateway.example.com:8443")`. It must equal the gateway's `origin` setting, port included. `trust_roots` uses the PEM file you pass, or the public web roots when you pass none. Keep one `Client` per gateway. It is cheap to clone and can be shared across tasks.
 
 ### Enroll a key
