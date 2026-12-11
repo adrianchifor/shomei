@@ -18,9 +18,13 @@ use std::{
     time::Duration,
 };
 
-use crate::{config::Config, tls::Identity};
+use crate::{
+    config::{Config, Limits},
+    tls::Identity,
+};
 use anyhow::{Context, Result};
 use clap::Parser;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use rustls::server::Acceptor;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -33,6 +37,12 @@ use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor, server::TlsStream};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ACCEPT_FAILURES: u32 = 100;
+/// Open files besides client and upstream sockets: listeners, the runtime,
+/// allowlist and config reads, DNS lookups and Tailscale calls.
+const RESERVED_FILES: u64 = 256;
+/// macOS may refuse an unlimited soft limit on open files, and documents this
+/// value, its OPEN_MAX, as one to ask for instead.
+const OPEN_MAX: u64 = 10_240;
 
 // Release builds set SHOMEI_VERSION to the release tag.
 const VERSION: &str = match option_env!("SHOMEI_VERSION") {
@@ -51,7 +61,18 @@ struct Arguments {
 #[tokio::main]
 async fn main() -> Result<()> {
     let path = Arguments::parse().config;
+    let open_files = raise_open_file_limit();
     let mut config = Config::load(&path)?;
+    let needed = open_files_needed(
+        &config.limits,
+        config.tcp_enabled(),
+        config.forwarding && config.http_forwarding,
+    );
+    if let Some(limit) = open_files.filter(|&limit| limit < needed) {
+        eprintln!(
+            "The open-file limit is {limit}, and [limits] can use {needed} open files. Raise the service's open-file limit, for example with LimitNOFILE={needed} in a systemd unit, or lower [limits]."
+        );
+    }
     let identity = Identity::load(&config.tls_cert, &config.tls_key)?;
     let https_bind = config.https_bind;
     let https_tls = identity.server(None)?;
@@ -102,6 +123,47 @@ async fn main() -> Result<()> {
     reloader.abort();
     header_reloader.abort();
     Ok(())
+}
+
+/// Raises the soft limit on open files to the hard limit and returns the soft
+/// limit it ends with, or `None` when that is unlimited.
+fn raise_open_file_limit() -> Option<u64> {
+    let Rlimit { current, maximum } = getrlimit(Resource::Nofile);
+    let fallback = maximum.map_or(OPEN_MAX, |maximum| maximum.min(OPEN_MAX));
+    let raise = |target: Option<u64>| {
+        let limit = Rlimit {
+            current: target,
+            maximum,
+        };
+        current.is_some_and(|current| target.is_none_or(|target| target > current))
+            && setrlimit(Resource::Nofile, limit).is_ok()
+    };
+    if !raise(maximum) {
+        raise(Some(fallback));
+    }
+    getrlimit(Resource::Nofile).current
+}
+
+/// The open files that `[limits]` can use at once. An HTTPS connection, a
+/// tunnel to one of the gateway's own sites and a request to an HTTP upstream
+/// each hold one socket. A forward request or tunnel and an mTLS connection
+/// can hold two, the client's and the upstream's: a tunnel keeps its client
+/// socket after it leaves its connection's slot.
+fn open_files_needed(limits: &Limits, tcp: bool, https_tunnels: bool) -> u64 {
+    let [connections, tcp_connections, requests] = [
+        limits.https_connections,
+        limits.tcp_connections,
+        limits.http_requests,
+    ]
+    .map(|limit| limit as u64);
+    let mut needed = RESERVED_FILES + connections + requests;
+    if https_tunnels {
+        needed += connections;
+    }
+    if tcp {
+        needed += 2 * (tcp_connections + requests);
+    }
+    needed
 }
 
 async fn reload_identities(auth: Arc<auth::Auth>) {
@@ -432,5 +494,33 @@ mod tests {
         );
         drop((second, third));
         server.abort();
+    }
+
+    #[test]
+    fn raises_the_open_file_limit_without_lowering_it() {
+        let unlimited = |limit: Option<u64>| limit.unwrap_or(u64::MAX);
+        let Rlimit { current, maximum } = getrlimit(Resource::Nofile);
+        let raised = raise_open_file_limit();
+        assert_eq!(raised, getrlimit(Resource::Nofile).current);
+        assert!(unlimited(raised) >= unlimited(current));
+        assert!(unlimited(raised) >= unlimited(maximum).min(OPEN_MAX));
+    }
+
+    #[test]
+    fn open_files_count_both_sockets_of_a_relay() {
+        let limits = Limits::default();
+        assert_eq!(open_files_needed(&limits, false, false), 12_544);
+        assert_eq!(open_files_needed(&limits, true, false), 37_120);
+        assert_eq!(open_files_needed(&limits, true, true), 41_216);
+        let small = Limits {
+            https_connections: 100,
+            tcp_connections: 50,
+            http_requests: 200,
+            ..Limits::default()
+        };
+        assert_eq!(
+            open_files_needed(&small, true, true),
+            RESERVED_FILES + 100 + 200 + 100 + 2 * (50 + 200)
+        );
     }
 }
