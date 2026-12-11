@@ -236,7 +236,7 @@ Omit `--credentials` to approve an in-memory certificate for `connect` or `ssh`.
 
 ## Tailscale SSH
 
-Shomei verifies a YubiKey, sets a temporary posture attribute on the calling device, and starts OpenSSH to the requested host. Tailscale's policy controls which hosts the device can reach during that window and applies its SSH re-authentication rules. A key approves only the devices of its own user: the `user::` of its allowlist entry must be the device owner's tailnet login. This mode requires Tailscale Premium or Enterprise. [Setup and policy example](AGENTS.md#approve-direct-tailscale-ssh)
+Shomei verifies a YubiKey, sets a temporary posture attribute on the calling device, and starts OpenSSH to the requested host. Tailscale's policy controls which hosts the device can reach during that window and applies its SSH re-authentication rules. A key approves only the devices of its own user: the `user::` of its allowlist entry must be the device owner's tailnet login, compared without ASCII case, so do not enroll two users whose names differ only in case. This mode requires Tailscale Premium or Enterprise. [Setup and policy example](AGENTS.md#approve-direct-tailscale-ssh)
 
 ```sh
 shomei ssh --tailscale --proxy https://shomei.example.ts.net:8443 ubuntu@deploy.example.ts.net

@@ -58,6 +58,19 @@ struct Token {
     expires_in: u64,
 }
 
+/// The Tailscale API did not make the posture change, so the approval did not
+/// take effect.
+#[derive(Debug)]
+pub struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 #[derive(PartialEq, Eq)]
 pub struct Device {
     id: String,
@@ -194,7 +207,9 @@ impl TailscaleSsh {
     }
 
     pub async fn authorization(&self) -> Result<HeaderValue> {
-        timeout(self.api_timeout, self.refresh_authorization()).await?
+        timeout(self.api_timeout, self.refresh_authorization())
+            .await?
+            .map_err(|error| Refused(error.to_string()).into())
     }
 
     async fn refresh_authorization(&self) -> Result<HeaderValue> {
@@ -264,11 +279,10 @@ impl TailscaleSsh {
                 *cache = None;
             }
         }
-        ensure!(
-            response.status().is_success(),
-            "Tailscale posture API returned {}",
-            response.status()
-        );
+        if !response.status().is_success() {
+            let reason = format!("Tailscale posture API returned {}", response.status());
+            return Err(Refused(reason).into());
+        }
         u64::try_from(expiry.unix_timestamp()).context("invalid Tailscale approval expiry")
     }
 

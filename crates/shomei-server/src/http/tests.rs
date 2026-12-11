@@ -1363,9 +1363,11 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
 
     revoked.store(true, Ordering::SeqCst);
     let answer = signed_answer(&signer, &json_body(begin().await).await, 4);
+    let refused = send_as(FINISH, answer, LOCAL).await;
+    assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(
-        send_as(FINISH, answer, LOCAL).await.status(),
-        StatusCode::INTERNAL_SERVER_ERROR
+        json_body(refused).await["error"],
+        "Tailscale API did not accept the approval, so approve again"
     );
     assert!(written.try_recv().is_err());
     assert_eq!(token_requests.load(Ordering::SeqCst), 1);
@@ -1423,8 +1425,8 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
         shown["request"],
         "SSH over Tailscale from the device that asked"
     );
-    // An IPv6 caller is shown by its /64, as it is counted.
-    assert_eq!(shown["requested_from"], "fd7a:115c:a1e0::");
+    // An IPv6 caller is shown by its address, not by the /64 it is counted by.
+    assert_eq!(shown["requested_from"], LOCAL);
     assert_eq!(
         send_as(REMOTE, spend(&opened), LOCAL).await.status(),
         StatusCode::UNAUTHORIZED
@@ -1499,10 +1501,12 @@ async fn tailscale_approval_rejects_the_gateway_and_bounds_api_calls() {
         .unwrap();
     let (writes, mut written) = tokio::sync::mpsc::unbounded_channel();
     let stall_token = Arc::new(AtomicBool::new(false));
+    let refuse_token = Arc::new(AtomicBool::new(false));
     let stall_posture = Arc::new(AtomicBool::new(false));
     let token_requests = Arc::new(AtomicUsize::new(0));
-    let (api_stall_token, api_stall_posture, api_token_requests) = (
+    let (api_stall_token, api_refuse_token, api_stall_posture, api_token_requests) = (
         stall_token.clone(),
+        refuse_token.clone(),
         stall_posture.clone(),
         token_requests.clone(),
     );
@@ -1514,8 +1518,12 @@ async fn tailscale_approval_rejects_the_gateway_and_bounds_api_calls() {
                     if api_stall_token.load(Ordering::SeqCst) {
                         std::future::pending::<()>().await;
                     }
+                    if api_refuse_token.load(Ordering::SeqCst) {
+                        return (StatusCode::UNAUTHORIZED, "invalid client secret").into_response();
+                    }
                     let sequence = api_token_requests.fetch_add(1, Ordering::SeqCst) + 1;
                     Json(json!({ "access_token": format!("test-token-{sequence}"), "expires_in": 3600 }))
+                        .into_response()
                 }),
             )
             .route(
@@ -1648,8 +1656,26 @@ async fn tailscale_approval_rejects_the_gateway_and_bounds_api_calls() {
     }
     stall_token.store(false, Ordering::SeqCst);
 
-    stall_posture.store(true, Ordering::SeqCst);
+    // A refusal by the API spends the approval and says so, without the
+    // API's own answer.
+    refuse_token.store(true, Ordering::SeqCst);
     let answer = signed_answer(&signer, &json_body(begin().await).await, 4);
+    let refused = send_as(FINISH, answer.clone(), LOCAL).await;
+    assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        json_body(refused).await["error"],
+        "Tailscale API did not accept the approval, so approve again"
+    );
+    refuse_token.store(false, Ordering::SeqCst);
+    assert_eq!(
+        send_as(FINISH, answer, LOCAL).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(written.try_recv().is_err());
+    assert_eq!(token_requests.load(Ordering::SeqCst), 0);
+
+    stall_posture.store(true, Ordering::SeqCst);
+    let answer = signed_answer(&signer, &json_body(begin().await).await, 5);
     assert_eq!(
         send_as(FINISH, answer, LOCAL).await.status(),
         StatusCode::GATEWAY_TIMEOUT
@@ -1657,7 +1683,7 @@ async fn tailscale_approval_rejects_the_gateway_and_bounds_api_calls() {
     assert_eq!(token_requests.load(Ordering::SeqCst), 1);
     stall_posture.store(false, Ordering::SeqCst);
 
-    let answer = signed_answer(&signer, &json_body(begin().await).await, 5);
+    let answer = signed_answer(&signer, &json_body(begin().await).await, 6);
     assert_eq!(
         send_as(FINISH, answer, LOCAL).await.status(),
         StatusCode::OK

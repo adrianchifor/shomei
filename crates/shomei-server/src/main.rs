@@ -197,9 +197,14 @@ where
 
 /// The address a client is counted under: the IPv4 address, or the /64 that
 /// an IPv6 address belongs to, since one host usually holds a whole /64.
+/// A Tailscale IPv6 address counts as itself: each is a single device, and
+/// the devices of every tailnet share one prefix.
 pub fn client_key(ip: IpAddr) -> IpAddr {
-    match ip.to_canonical() {
-        IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from(u128::from(ip) & (u128::MAX << 64))),
+    let ip = ip.to_canonical();
+    match ip {
+        IpAddr::V6(v6) if !config::is_tailnet_ip(ip) => {
+            IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (u128::MAX << 64)))
+        }
         ip => ip,
     }
 }
@@ -394,6 +399,27 @@ mod tests {
         let _tunnel = tunnels.try_acquire(ip("192.0.2.1")).unwrap();
         assert!(tunnels.try_acquire(ip("192.0.2.1")).is_none());
         assert_eq!(tunnels.available(), 7);
+    }
+
+    #[test]
+    fn each_tailnet_ipv6_address_is_its_own_client() {
+        let capacity = Capacity::new(16, 1);
+        let ip = |ip: &str| Some(ip.parse::<IpAddr>().unwrap());
+        let held: Vec<_> = [
+            "fd7a:115c:a1e0::51",
+            "fd7a:115c:a1e0::52",
+            "2001:db8::1",
+            "100.64.0.1",
+        ]
+        .into_iter()
+        .map(|client| capacity.try_acquire(ip(client)).unwrap())
+        .collect();
+        for same in ["fd7a:115c:a1e0::51", "2001:db8::2", "::ffff:100.64.0.1"] {
+            assert!(capacity.try_acquire(ip(same)).is_none(), "{same}");
+        }
+        assert_eq!(capacity.clients(), 4);
+        drop(held);
+        assert_eq!(capacity.clients(), 0);
     }
 
     #[tokio::test]
