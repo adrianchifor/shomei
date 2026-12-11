@@ -36,7 +36,7 @@ Shomei ships as two binaries. `shomei-server` is the gateway. `shomei` is the CL
 
 ### Enroll a key
 
-Run this on the operator’s machine. The default policy uses a supported YubiKey 5 Series key with firmware 5.7.4 or later, PIN, and touch. Firmware 5.7.0 to 5.7.3 enrolls too, but a gateway accepts such a key only with `allow_older_yubikey_5 = true`: Yubico attests those keys with its older root, which Shomei then trusts for the firmware 5.7 models alone. `shomei init` says so when it meets one, and the gateway logs the reason when it skips one. Firmware before 5.7 is never accepted. `ykman info` shows a key's firmware.
+Run this on the operator’s machine. The default policy uses a supported YubiKey 5 Series key with firmware 5.7.4 or later, PIN, and touch. Firmware 5.7.0 to 5.7.3 enrolls too, but a gateway accepts such a key only with `allow_older_yubikey_5 = true`: Yubico attests those keys with its older root, which Shomei then trusts for the firmware 5.7 models alone. `shomei init` says so when it meets one, and the gateway logs the reason when it skips one. Firmware before 5.7 is never accepted. Enterprise profile keys with firmware 5.7.0 to 5.7.3 are attested by another Yubico root and are not accepted. `ykman info` shows a key's firmware.
 
 ```sh
 export SHOMEI_PROXY=https://gateway.example.com:8443

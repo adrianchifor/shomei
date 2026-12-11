@@ -325,30 +325,22 @@ fn issued_by(cert: &[u8], issuer: &[u8]) -> bool {
         && cert.verify_signature(Some(issuer.public_key())).is_ok()
 }
 
-/// The firmware 5.7 models of the YubiKey 5 Series, standard and enterprise
-/// profile, by Yubico's table of hardware AAGUIDs. 5.7.0 fixed
-/// the side-channel extraction of ECDSA keys, so nothing older is accepted.
+/// The YubiKey 5 Series models with firmware 5.7.0 to 5.7.3 that Yubico's
+/// older root attests, by the FIDO metadata service. 5.7.0 fixed the
+/// side-channel extraction of ECDSA keys, so nothing older is accepted. The
+/// 5.7.4 and later AAGUIDs of the same models are not here, because the
+/// current root attests them. The enterprise profile models of that firmware
+/// chain to another Yubico root, which Shomei does not trust, so they cannot
+/// enroll.
 pub(crate) const YUBIKEY_5_7_MODELS: &[&str] = &[
     "19083c3d-8383-4b18-bc03-8f1c9ab2fd1b",
-    "1ac71f64-468d-4fe0-bef1-0e5f2f551f18",
-    "20ac7a17-c814-4833-93fe-539f0d5e3389",
-    "24673149-6c86-42e7-98d9-433fb5b73296",
-    "3aa78eb1-ddd8-46a8-a821-8f8ec57a7bd5",
-    "3b24bf49-1d45-4484-a917-13175df0867b",
-    "4599062e-6926-4fe7-9566-9e8fb1aedaa0",
-    "4fc84f16-2545-4e53-b8fc-7bf4d7282a10",
-    "662ef48a-95e2-4aaa-a6c1-5b9c40375824",
-    "6ab56fad-881f-4a43-acb2-0be065924522",
     "a02167b9-ae71-4ac7-9a07-06432ebb6f1c",
     "a25342c0-3cdc-4414-8e46-f4807fca511c",
-    "b2c1a50b-dad8-4dc7-ba4d-0ce9597904bc",
-    "b90e7dc1-316e-4fee-a25a-56a666a670fe",
-    "d7781e5d-e353-46aa-afe2-3ca49f13332a",
-    "ff4dac45-ede8-4ec2-aced-cf66103f4335",
 ];
 
-/// Every YubiKey 5 Series model in that table, up to firmware 5.8. A new
-/// firmware line gets new AAGUIDs, so it enrolls only once they are added here.
+/// Every YubiKey 5 Series model in Yubico's table of hardware AAGUIDs, up to
+/// firmware 5.8. A new firmware line gets new AAGUIDs, so it enrolls only once
+/// they are added here.
 pub(crate) const YUBIKEY_5_MODELS: &[&str] = &[
     "03012cb7-4fb2-42e7-9e8d-a81f10e2a5e9",
     "0a357157-9b18-4c8a-920e-d156e972b2f8",
