@@ -219,7 +219,7 @@ From the caller's Tailscale device, pass the destination as the SSH host. Shomei
 shomei ssh --tailscale --proxy https://shomei.example.ts.net:8443 ubuntu@deploy.example.ts.net
 ```
 
-People approve their own devices. Name each key's holder in the allowlist with `user::token`, where `user` is the login the person has on the tailnet, usually their email. The gateway asks `tailscaled` who owns the calling device and refuses a key whose entry names another user or no one. The comparison ignores ASCII case.
+People approve their own devices. Name each key's holder in the allowlist with `user::token`, where `user` is the login the person has on the tailnet, usually their email. The gateway asks `tailscaled` who owns the calling device and refuses a key whose entry names another user or no one. The comparison ignores ASCII case, as tailnet logins do. User names are case-sensitive everywhere else, so do not enroll two users whose names differ only in case: either could approve the other's devices.
 
 With `--remote` the command prints a link and a code, and the approval comes from a key on another device that can reach the gateway, such as an NFC key at a phone. The gateway approves the device that ran the command, and only that device can collect the approval. The rules of a remote approval apply: the machine proves it holds the key's public identity, only the same user's keys approve, asking again from the same machine cancels its earlier link, and a link lasts five minutes.
 

@@ -1622,12 +1622,22 @@ const TAILSCALE_API_TIMEOUT: ApiError = ApiError(
     "Tailscale API timed out; the approval may or may not have taken effect, so retry",
 );
 
+const TAILSCALE_API_REFUSED: ApiError = ApiError(
+    StatusCode::BAD_GATEWAY,
+    "Tailscale API did not accept the approval, so approve again",
+);
+
 fn tailscale_api_error(error: anyhow::Error) -> ApiError {
     if error.is::<tokio::time::error::Elapsed>() {
         eprintln!("Tailscale API request timed out");
-        TAILSCALE_API_TIMEOUT
+        return TAILSCALE_API_TIMEOUT;
+    }
+    let refused = error.is::<crate::tailscale::Refused>();
+    let internal = ApiError::internal(error);
+    if refused {
+        TAILSCALE_API_REFUSED
     } else {
-        ApiError::internal(error)
+        internal
     }
 }
 

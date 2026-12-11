@@ -136,7 +136,7 @@ http_requests = 8192
 auth_workers = 32
 # Sign-in challenges waiting for a key touch.
 pending_challenges = 8192
-# The same per client address, or per /64 for IPv6. At most pending_challenges.
+# The same per client address, or per /64 for IPv6 outside a tailnet. At most pending_challenges.
 pending_per_ip = 128
 # The percentage of open connections on each listener, proxied requests and tunnels
 # that one client address, or one /64 for IPv6, may hold.
