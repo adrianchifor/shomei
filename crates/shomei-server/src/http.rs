@@ -1090,7 +1090,7 @@ async fn login_start(
                     .and_then(|csr| csr_key(csr).ok())
                     .ok_or(ApiError(
                         StatusCode::BAD_REQUEST,
-                        "invalid P-256 client CSR",
+                        "invalid ML-DSA-65 mTLS CSR",
                     ))?;
                 return Ok(Json(app.auth.start_login_with(
                     Grant::Forward { key, scope },
@@ -1146,7 +1146,7 @@ async fn login_start(
             }
             let grant = if let Some(csr) = body.client_csr_pem {
                 let key = csr_key(&csr)
-                    .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid P-256 client CSR"))?;
+                    .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid ML-DSA-65 mTLS CSR"))?;
                 Grant::Forward { key, scope }
             } else if forward.http_sessions.get(scope).is_some() {
                 Grant::ForwardHttp { scope }
@@ -1184,7 +1184,7 @@ async fn login_start(
                         ));
                     }
                     Grant::Tcp(csr_key(&csr).map_err(|_| {
-                        ApiError(StatusCode::BAD_REQUEST, "invalid P-256 client CSR")
+                        ApiError(StatusCode::BAD_REQUEST, "invalid ML-DSA-65 mTLS CSR")
                     })?)
                 }
                 None if body.tcp_target.is_some() => {

@@ -8,7 +8,7 @@ Shomei (署名, Japanese for “signature”) is a Rust authentication proxy for
 
 All enrolled keys authenticate as `shomei`. The default policy requires a supported YubiKey 5 Series key with firmware 5.7.4 or later, PIN, and touch. Set `allow_older_yubikey_5 = true` on the gateway to accept firmware 5.7.0 to 5.7.3 as well. Enterprise profile keys with firmware 5.7.0 to 5.7.3 are attested by another Yubico root and are not accepted.
 
-TLS prefers hybrid post-quantum key exchange (X25519MLKEM768), and mTLS client certificates use ML-DSA-65. YubiKey signatures are ECDSA P-256, the strongest the hardware offers, so approvals are not post-quantum. [Post-quantum details](AGENTS.md#post-quantum-cryptography)
+TLS supports hybrid post-quantum key exchange (X25519MLKEM768), which the CLI offers first, and mTLS client certificates use ML-DSA-65. YubiKey signatures are ECDSA P-256, the strongest the hardware offers, so approvals are not post-quantum. [Post-quantum details](AGENTS.md#post-quantum-cryptography)
 
 <p align="center">
   <img src="docs/yubikey-prompt.png" width="360" alt="Browser prompting for a security key touch on the Shomei sign-in page">
