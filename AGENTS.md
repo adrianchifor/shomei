@@ -104,7 +104,7 @@ Set `protected_session_ttl_seconds` on the gateway or HTTP upstream. Override it
 
 ### Pass the approver to the application
 
-Set `user_header` at the top level or in the named HTTP upstream to send the approver's user name to the application, and `[user_headers."USER"]` to add headers such as roles for that user. The user comes from the key's `user::token` allowlist entry. The gateway strips these headers from every incoming request and sets them only on requests a person approved, so an application that trusts a reverse proxy's identity headers can trust them. Keep the application reachable through the gateway only.
+Set `user_header` at the top level or in the named HTTP upstream to send the approver's user name to the application, and `[user_headers."USER"]` to add headers such as roles for that user. The user comes from the key's `user::token` allowlist entry. The gateway strips these headers from every incoming request and sets them only on requests a person approved, so an application that trusts a reverse proxy's identity headers can trust them. It strips spellings with underscores in place of dashes too, such as `X_Forwarded_User`. Keep the application reachable through the gateway only.
 
 ```toml
 user_header = "X-Forwarded-User"
