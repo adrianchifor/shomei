@@ -27,6 +27,7 @@ impl Prompt for Operator {
     }
 
     fn pin(&self) -> Option<Zeroizing<String>> {
+        // Each failed call with a wrong PIN spends one of the key's attempts.
         std::env::var("YUBIKEY_PIN").ok().map(Zeroizing::new)
     }
 

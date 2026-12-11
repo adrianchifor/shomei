@@ -100,8 +100,9 @@ struct Access {
 
 impl Access {
     fn client(self) -> Result<Client> {
-        let origin = identity::resolve_origin(self.proxy, self.identity.identity_file.as_deref())?;
-        client(origin, self.ca_file.as_deref())
+        let identity_file = self.identity.identity_file.as_deref();
+        let origin = identity::resolve_origin(self.proxy, identity_file)?;
+        client(origin, self.ca_file.as_deref(), identity_file)
     }
 }
 
@@ -254,17 +255,19 @@ fn prompt() -> Arc<dyn Prompt> {
     Arc::new(Terminal)
 }
 
-fn client(origin: Url, ca_file: Option<&Path>) -> Result<Client> {
+fn client(origin: Url, ca_file: Option<&Path>, identity_file: Option<&Path>) -> Result<Client> {
     let roots = trust_roots(&origin, ca_file)?;
     let client = Client::new(origin, roots, prompt())?;
-    Ok(with_local_identity(client))
+    Ok(with_local_identity(client, identity_file))
 }
 
 /// Tells the client which key this machine enrolled, when it enrolled one for
 /// this gateway, so that the gateway lists that person's keys and no others.
-fn with_local_identity(client: Client) -> Client {
-    let own = identity::default_path()
-        .ok()
+/// The key is the one in `identity_file`, or in the default identity.
+fn with_local_identity(client: Client, identity_file: Option<&Path>) -> Client {
+    let own = identity_file
+        .map(Path::to_owned)
+        .or_else(|| identity::default_path().ok())
         .filter(|path| path.exists())
         .and_then(|path| identity::load(&path).ok())
         .filter(|identity| identity.origin == *client.origin());
@@ -451,7 +454,7 @@ async fn run_ssh(mut args: SshArgs) -> Result<()> {
             "expected a MagicDNS hostname or Tailscale IP"
         );
         let origin = identity::resolve_origin(https(&args.proxy)?, None)?;
-        let client = client(origin, args.ca_file.as_deref())?;
+        let client = client(origin, args.ca_file.as_deref(), None)?;
         if args.remote {
             let identity = identity::load(&identity::default_path()?)?;
             let approval = client
@@ -492,7 +495,7 @@ async fn run_ssh(mut args: SshArgs) -> Result<()> {
         );
         let proxy = args.proxy.as_ref().context("missing TLS proxy URL")?;
         let (origin, expected_port) = ssh::proxy_origins(proxy, args.auth_url)?;
-        let stream = client(origin, args.ca_file.as_deref())?
+        let stream = client(origin, args.ca_file.as_deref(), None)?
             .ssh_relay(host, expected_port)
             .await?;
         openssh.run_over(stream, &helper()?).await?
