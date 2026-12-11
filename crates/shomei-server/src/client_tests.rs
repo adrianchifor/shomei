@@ -1,6 +1,10 @@
 //! The client SDK against a live gateway listener.
 
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::{
@@ -12,7 +16,9 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use rcgen::{CertificateParams, KeyPair, PKCS_ML_DSA_65};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
-use shomei_client::{Credentials, destination, https_origin, tls_client};
+use shomei_client::{
+    Client, Credentials, KeyModel, Prompt, Zeroizing, destination, https_origin, tls_client,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -279,4 +285,89 @@ async fn fixed_named_and_scoped_tcp_share_an_mtls_listener() {
         .ok();
     gateway.abort();
     https_server.abort();
+}
+
+/// Records what the person at the key is asked to approve, then stops the
+/// call before it reaches a YubiKey.
+#[derive(Debug, Default)]
+struct Recorder(Mutex<Vec<String>>);
+
+impl Prompt for Recorder {
+    fn approving(&self, _: &str, purpose: &str) {
+        // Panics unless the SDK calls this where blocking is allowed.
+        tokio::runtime::Handle::current().block_on(async {});
+        self.0.lock().unwrap().push(purpose.to_owned());
+        panic!("stop before the YubiKey");
+    }
+
+    fn pin(&self) -> Option<Zeroizing<String>> {
+        None
+    }
+
+    fn new_pin(&self) -> anyhow::Result<Zeroizing<String>> {
+        anyhow::bail!("no PIN")
+    }
+
+    fn touch(&self, _: KeyModel) {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forward_session_prompt_names_the_whole_scope() {
+    let (identity, roots) = server_fixture();
+    let tls = identity.server(None).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = https_origin(&format!(
+        "https://localhost:{}",
+        listener.local_addr().unwrap().port()
+    ))
+    .unwrap();
+    let gateway = tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let tls = tls.clone();
+            tokio::spawn(async move {
+                let stream = tls.accept(socket).await.unwrap();
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(
+                        TokioIo::new(stream),
+                        service_fn(|request: Request<Incoming>| async move {
+                            assert_eq!(request.uri(), "/_shomei/api/auth/start");
+                            let started = serde_json::json!({
+                                "challenge_id": uuid::Uuid::new_v4(),
+                                "publicKey": {
+                                    "challenge": "AAAA",
+                                    "rpId": "localhost",
+                                    "allowCredentials": [],
+                                    "userVerification": "required",
+                                },
+                            });
+                            Ok::<_, Infallible>(hyper::Response::new(Full::new(Bytes::from(
+                                started.to_string(),
+                            ))))
+                        }),
+                    )
+                    .await;
+            });
+        }
+    });
+    let prompt = Arc::new(Recorder::default());
+    let client = Client::new(origin, roots, prompt.clone()).unwrap();
+    let url: shomei_client::Url = "http://status.internal.example.com/today".parse().unwrap();
+    for scope in [None, Some("fleet")] {
+        let (client, url) = (client.clone(), url.clone());
+        let stopped = tokio::spawn(async move {
+            let _ = client.forward_session(&url, scope).await;
+        })
+        .await;
+        assert!(stopped.unwrap_err().is_panic());
+    }
+    assert_eq!(
+        *prompt.0.lock().unwrap(),
+        [
+            "a reusable HTTP forward session for every destination in the forward scope of \
+             http://status.internal.example.com",
+            "a reusable HTTP forward session for every destination in scope fleet",
+        ]
+    );
+    gateway.abort();
 }

@@ -264,6 +264,7 @@ impl Prompt for Operator {
     }
 
     fn pin(&self) -> Option<Zeroizing<String>> {
+        // Each failed call with a wrong PIN spends one of the key's attempts.
         std::env::var("YUBIKEY_PIN").ok().map(Zeroizing::new)
     }
 
@@ -406,6 +407,7 @@ For direct Tailscale SSH, call `Client::approve_tailscale_ssh(host)` and then `O
 ### Handle failures
 
 - A gateway refusal reads `gateway returned 403 Forbidden: No YubiKey is enrolled`, with the status and the gateway's message. `401` means the challenge expired or the key failed verification, for example after its removal from the allowlist. `429` means too many pending challenges from this address.
+- A wrong PIN fails the call, and neither the SDK nor the CLI asks again. Do not retry with the same PIN: each wrong one spends an attempt, three in a row block the key until it is replugged, and eight block it until a reset that erases its FIDO2 credentials.
 - Gateway calls time out after 15 seconds and a tunnel connection after 12. A touch that never comes fails the call, and the challenge expires after two minutes.
 - A removed allowlist entry or a gateway restart invalidates sessions and certificates at once. Treat `401` or a closed tunnel as a signal to ask for a new approval, and do not retry in a loop that would prompt the operator repeatedly.
 - The SDK checks that the gateway's WebAuthn relying party matches the origin you configured and fails otherwise. Do not work around that error.

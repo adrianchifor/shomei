@@ -54,6 +54,12 @@ pub trait Prompt: fmt::Debug + Send + Sync {
     }
 
     /// The key's FIDO2 PIN, or `None` to cancel.
+    ///
+    /// A wrong PIN fails the call, and the SDK does not ask again. Each wrong
+    /// PIN spends one of the key's attempts: after three in a row the key
+    /// refuses PINs until it is replugged, and after eight it accepts none
+    /// until a reset that erases its FIDO2 credentials. Do not retry a failed
+    /// call with the same stored PIN.
     fn pin(&self) -> Option<Zeroizing<String>>;
 
     /// A PIN for a key that has none yet. Only called when enrollment was

@@ -55,7 +55,7 @@ use rustls::{
     pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, pem::PemObject},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{net::TcpStream, task::block_in_place, time::timeout};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use uuid::Uuid;
 use webauthn_rs::prelude::{PublicKeyCredential, RequestChallengeResponse};
@@ -260,8 +260,10 @@ impl Client {
         self.sign_http_for(access, false).await
     }
 
-    /// Approves a reusable HTTP forward session, requested for `url`, and
-    /// returns the value for `Proxy-Authorization: Shomei-Session <token>`.
+    /// Approves a reusable HTTP forward session and returns the value for
+    /// `Proxy-Authorization: Shomei-Session <token>`. The session covers
+    /// every destination in the forward scope that `url` falls in, or in
+    /// `scope` when the caller names one.
     pub async fn forward_session(&self, url: &Url, scope: Option<&str>) -> Result<String> {
         #[derive(Deserialize)]
         struct ForwardSession {
@@ -294,7 +296,14 @@ impl Client {
             body["http_method"] = method.into();
             format!("only {method} {url}")
         } else if session {
-            format!("a reusable HTTP forward session, requested for {site}")
+            match scope {
+                Some(name) => {
+                    format!("a reusable HTTP forward session for every destination in scope {name}")
+                }
+                None => format!(
+                    "a reusable HTTP forward session for every destination in the forward scope of {site}"
+                ),
+            }
         } else {
             format!("HTTP access to any path at {site}, or to its whole forward scope")
         };
@@ -545,8 +554,8 @@ impl Client {
             self.origin.domain() == Some(started.options.public_key.rp_id.as_str()),
             "gateway returned a different WebAuthn relying party"
         );
-        self.prompt
-            .approving(&self.origin.origin().ascii_serialization(), purpose);
+        let origin = self.origin.origin().ascii_serialization();
+        block_in_place(|| self.prompt.approving(&origin, purpose));
         let credential = hardware::authenticate(
             self.origin.clone(),
             started.options,
