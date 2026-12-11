@@ -161,6 +161,15 @@ impl Assertion {
     }
 }
 
+/// The start of a remote approval request: the key that will approve, and
+/// proof that this machine holds its public identity.
+fn remote_request(identity: &StaticIdentity) -> Result<serde_json::Value> {
+    Ok(serde_json::json!({
+        "credential": identity.credential_id(),
+        "identity": URL_SAFE_NO_PAD.encode(identity.identity_proof()?),
+    }))
+}
+
 fn tailscale_request(host: Option<&str>) -> Result<serde_json::Value> {
     ensure!(
         host.is_none_or(is_tailscale_target),
@@ -173,7 +182,7 @@ fn tailscale_request(host: Option<&str>) -> Result<serde_json::Value> {
 }
 
 /// An approval waiting to be given on another device.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct RemoteApproval {
     /// The page to open on the device that has the YubiKey.
     pub url: Url,
@@ -183,6 +192,43 @@ pub struct RemoteApproval {
     pub expires_in: u64,
     approval: String,
     secret: String,
+}
+
+/// The letters of a [`RemoteApproval::check`], as the gateway makes them.
+const CHECK_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+impl RemoteApproval {
+    /// Refuses a link that is not the gateway's own approval page for this
+    /// request, or a code the gateway would not make, before either is shown.
+    fn verify(&self, origin: &Url) -> Result<()> {
+        let page = format!("/_shomei/approve/{}", self.approval);
+        ensure!(
+            self.url.origin() == origin.origin()
+                && self.url.path() == page
+                && self.url.query().is_none()
+                && self.url.fragment().is_none(),
+            "gateway returned an approval link to another page"
+        );
+        let group =
+            |part: &str| part.len() == 4 && part.bytes().all(|byte| CHECK_ALPHABET.contains(&byte));
+        ensure!(
+            self.check
+                .split_once('-')
+                .is_some_and(|(first, second)| group(first) && group(second)),
+            "gateway returned an invalid approval code"
+        );
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for RemoteApproval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteApproval")
+            .field("url", &self.url)
+            .field("check", &self.check)
+            .field("expires_in", &self.expires_in)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize)]
@@ -318,7 +364,7 @@ impl Client {
         access: HttpAccess<'_>,
         identity: &StaticIdentity,
     ) -> Result<RemoteApproval> {
-        let mut body = serde_json::json!({ "credential": identity.credential_id() });
+        let mut body = remote_request(identity)?;
         match access {
             HttpAccess::Gateway => {}
             HttpAccess::Destination { url, scope } => {
@@ -330,7 +376,13 @@ impl Client {
                 body["http_method"] = method.into();
             }
         }
-        self.post("remote/start", &body).await
+        self.open_remote(&body).await
+    }
+
+    async fn open_remote(&self, body: &serde_json::Value) -> Result<RemoteApproval> {
+        let approval: RemoteApproval = self.post("remote/start", body).await?;
+        approval.verify(&self.origin)?;
+        Ok(approval)
     }
 
     /// Waits until `approval` is given and returns a token to send where an
@@ -508,11 +560,9 @@ impl Client {
         host: Option<&str>,
         identity: &StaticIdentity,
     ) -> Result<RemoteApproval> {
-        let body = serde_json::json!({
-            "credential": identity.credential_id(),
-            "tailscale": tailscale_request(host)?,
-        });
-        self.post("remote/start", &body).await
+        let mut body = remote_request(identity)?;
+        body["tailscale"] = tailscale_request(host)?;
+        self.open_remote(&body).await
     }
 
     /// Spends the token of an approval that
@@ -630,5 +680,42 @@ mod tests {
         fs::write(&ca, "ca").unwrap();
         assert_eq!(localhost_ca(&local, Some(home.path())).unwrap(), Some(ca));
         assert_eq!(localhost_ca(&remote, Some(home.path())).unwrap(), None);
+    }
+
+    #[test]
+    fn a_remote_approval_keeps_its_secrets_and_takes_only_the_gateways_link() {
+        let origin = https_origin("https://gateway.example.com:8443").unwrap();
+        let approval = |url: &str, check: &str| RemoteApproval {
+            url: url.parse().unwrap(),
+            check: check.into(),
+            expires_in: 300,
+            approval: "Q29kZQ".into(),
+            secret: "U2VjcmV0".into(),
+        };
+        let link = "https://gateway.example.com:8443/_shomei/approve/Q29kZQ";
+        let good = approval(link, "AB2C-9XYZ");
+        good.verify(&origin).unwrap();
+        let shown = format!("{good:?}");
+        assert!(shown.contains("AB2C-9XYZ"));
+        assert!(!shown.contains("U2VjcmV0") && !shown.contains("approval:"));
+
+        for url in [
+            "https://elsewhere.example.com:8443/_shomei/approve/Q29kZQ",
+            "https://gateway.example.com/_shomei/approve/Q29kZQ",
+            "https://gateway.example.com:8443/_shomei/login",
+            "https://gateway.example.com:8443/_shomei/approve/Other",
+            "https://gateway.example.com:8443/_shomei/approve/Q29kZQ?next=x",
+        ] {
+            assert!(approval(url, "AB2C-9XYZ").verify(&origin).is_err(), "{url}");
+        }
+        for check in [
+            "AB2C9XYZ",
+            "AB2C-9XY",
+            "ab2c-9xyz",
+            "AB1C-9XYZ",
+            "AB2C-9XYZ-",
+        ] {
+            assert!(approval(link, check).verify(&origin).is_err(), "{check}");
+        }
     }
 }

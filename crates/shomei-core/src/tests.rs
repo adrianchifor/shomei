@@ -207,3 +207,32 @@ fn firmware_5_8_models_can_enroll() {
         assert!(!YUBIKEY_5_7_MODELS.contains(&model), "{model}");
     }
 }
+
+#[test]
+fn the_identity_proof_belongs_to_one_record_and_survives_the_allowlist_token() {
+    let fixture = Fixture::new();
+    let origin = Url::parse(ORIGIN).unwrap();
+    let record = fixture.provision(&origin, "operator", &p256());
+    let other = fixture.provision(&origin, "operator", &p256());
+    let proof = record.identity_proof().unwrap();
+    assert_ne!(proof, other.identity_proof().unwrap());
+    // A record made for the same key under another nonce proves nothing
+    // about this one.
+    let mut reissued = serde_json::to_value(&record).unwrap();
+    reissued["nonce"] = json!(B64.encode([0; 32]));
+    let reissued: StaticIdentity = serde_json::from_value(reissued).unwrap();
+    assert_ne!(proof, reissued.identity_proof().unwrap());
+
+    let token = encode_identity(&record).unwrap();
+    let mut decoded = Vec::new();
+    visit_identities(
+        token.as_bytes(),
+        |_, record| {
+            decoded.push(record.identity_proof().unwrap());
+            Ok(())
+        },
+        Err,
+    )
+    .unwrap();
+    assert_eq!(decoded, [proof]);
+}
