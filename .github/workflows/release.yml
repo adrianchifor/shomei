@@ -111,10 +111,19 @@ jobs:
           pattern: binaries-linux-*
           merge-multiple: true
           path: dist
+      # Both helper images run in this job, which can push the image and sign
+      # attestations, so they are pinned by digest. Each digest is the
+      # multi-platform index of the tag written before it, which Docker
+      # ignores. Dependabot does not see these, so update both by hand. The
+      # QEMU image is pulled each time, not loaded from the Actions cache.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
         with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           platforms: arm64
+          cache-image: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - name: Smoke-test container images
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -192,6 +201,14 @@ jobs:
           pattern: binaries-*
           merge-multiple: true
           path: dist
+      # The quickstart unpacks this archive, and its Compose file decides which
+      # image runs, so it is attested with the binaries.
+      - name: Package the deploy example
+        run: |
+          tar -czf dist/shomei-deploy-example.tar.gz \
+            compose.deploy.yaml fixtures/deploy/shomei.toml fixtures/deploy/deploy.py \
+            fixtures/deploy/index.html fixtures/deploy/deploy.js \
+            fixtures/localhost/ca.pem fixtures/localhost/localhost.pem fixtures/localhost/localhost-key.pem
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: |
@@ -201,6 +218,7 @@ jobs:
             dist/shomei-server-linux-amd64
             dist/shomei-server-linux-arm64
             dist/shomei-server-macos-arm64
+            dist/shomei-deploy-example.tar.gz
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -208,10 +226,6 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
         run: |
-          tar -czf dist/shomei-deploy-example.tar.gz \
-            compose.deploy.yaml fixtures/deploy/shomei.toml fixtures/deploy/deploy.py \
-            fixtures/deploy/index.html fixtures/deploy/deploy.js \
-            fixtures/localhost/ca.pem fixtures/localhost/localhost.pem fixtures/localhost/localhost-key.pem
           cd dist
           assets=(
             shomei-linux-amd64 shomei-linux-arm64 shomei-macos-arm64
@@ -240,6 +254,8 @@ jobs:
     needs: release
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    outputs:
+      pending: ${{ steps.versions.outputs.pending }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -260,48 +276,64 @@ jobs:
           restore-keys: |
             package-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('**/Cargo.toml') }}-
             package-${{ env.RUST_TOOLCHAIN }}-
-      - name: Package and verify the SDK
-        id: package
+      - name: Set the crate versions
+        id: versions
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          # The manifest carries a placeholder version. Published crates take
-          # the release tag, and shomei-client requires that exact shomei-core.
-          sed -i -E \
-            -e "s/^version = \"[^\"]+\"$/version = \"$RELEASE_TAG\"/" \
-            -e "s/^(shomei-(core|client) = \{ path = \"[^\"]+\", version = )\"=[^\"]+\"/\1\"=$RELEASE_TAG\"/" \
-            Cargo.toml
-          # Check the three lines by what they are, not by the version alone:
-          # a dependency pinned to the same number as the tag would be counted too.
-          own="$(grep -cFx "version = \"$RELEASE_TAG\"" Cargo.toml || true)"
-          sdk="$(grep -E '^shomei-(core|client) = ' Cargo.toml | grep -cF "version = \"=$RELEASE_TAG\"" || true)"
-          if [[ "$own" != 1 || "$sdk" != 2 ]]; then
-            echo "::error::could not set the crate versions to $RELEASE_TAG"
-            exit 1
-          fi
-          # Cargo ignores this workspace's crypto-glue patch when it packages a
-          # crate, and the lockfile pins an rsa release that only the patched
-          # crypto-glue accepts. Resolve again, as a crates.io user would.
-          rm Cargo.lock
-          pending=()
-          for crate in shomei-core shomei-client; do
-            if curl -fsS -o /dev/null -A "shomei-release" "https://crates.io/api/v1/crates/$crate/$RELEASE_TAG"; then
-              echo "$crate $RELEASE_TAG is already published"
-            else
-              pending+=(-p "$crate")
-            fi
+          source .github/crate-versions.sh
+          echo "pending=${PENDING[*]}" >> "$GITHUB_OUTPUT"
+      - name: Package and verify the SDK
+        if: steps.versions.outputs.pending != ''
+        env:
+          PENDING: ${{ steps.versions.outputs.pending }}
+        run: |
+          read -ra crates <<< "$PENDING"
+          packages=()
+          for crate in "${crates[@]}"; do
+            packages+=(-p "$crate")
           done
-          echo "pending=${pending[*]}" >> "$GITHUB_OUTPUT"
-          if (( ${#pending[@]} )); then
-            cargo "+$RUST_TOOLCHAIN" publish --dry-run --allow-dirty "${pending[@]}"
-          fi
-      # The build above ran every dependency's build script. The token is set
-      # only here, where nothing is compiled.
+          cargo "+$RUST_TOOLCHAIN" publish --dry-run --allow-dirty "${packages[@]}"
+
+  # The verify job ran every dependency's build script, which could change
+  # cargo, its configuration or the sources it would publish on that machine.
+  # The token goes to a fresh runner that restores no cache and compiles
+  # nothing: cargo only packages the sources and uploads them.
+  publish-crates:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.crates.outputs.pending != ''
+    needs: crates
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - name: Set the crate versions
+        id: versions
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          source .github/crate-versions.sh
+          echo "pending=${PENDING[*]}" >> "$GITHUB_OUTPUT"
+      # A rerun after a partial publish skips what is already on crates.io.
+      # Only crates that the verify job built are published, and the names
+      # passed from that job are compared, never handed to cargo.
       - name: Publish the SDK to crates.io
-        if: steps.package.outputs.pending != ''
+        if: steps.versions.outputs.pending != ''
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-          PENDING: ${{ steps.package.outputs.pending }}
+          PENDING: ${{ steps.versions.outputs.pending }}
+          VERIFIED: ${{ needs.crates.outputs.pending }}
         run: |
-          read -ra pending <<< "$PENDING"
-          cargo "+$RUST_TOOLCHAIN" publish --no-verify --allow-dirty "${pending[@]}"
+          read -ra crates <<< "$PENDING"
+          packages=()
+          for crate in "${crates[@]}"; do
+            if [[ " $VERIFIED " != *" $crate "* ]]; then
+              echo "::error::$crate was not verified by this release"
+              exit 1
+            fi
+            packages+=(-p "$crate")
+          done
+          cargo "+$RUST_TOOLCHAIN" publish --no-verify --allow-dirty "${packages[@]}"

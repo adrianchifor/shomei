@@ -18,11 +18,14 @@ Audited by Mythos. [Audit reports](audits/) · [Pentest](PENTEST.md)
 
 ## Quickstart
 
-Start a local deploy app behind Shomei and approve a deploy with your YubiKey. Run the commands in an empty directory with Docker Compose installed. The bundled TLS certificate and its CA use ML-DSA-65, and the key is public and for loopback demos only. The `curl` calls below need a curl built against OpenSSL 3.5 or later, which `curl --version` shows. The curl bundled with macOS is not one. Use `init --u2f` for a YubiKey 4. Once Compose is up, you can also click Deploy in a browser that accepts ML-DSA certificates and trusts `fixtures/localhost/ca.pem`. That CA can sign for any site, so trust it in a throwaway browser profile only. [Open the deploy demo](https://localhost:8443/)
+Start a local deploy app behind Shomei and approve a deploy with your YubiKey. Run the commands in an empty directory with Docker Compose installed. The archive's Compose file chooses the image that runs, so the GitHub CLI checks that this repository's release workflow built it before `tar` unpacks it. Without `gh` signed in, run the `tar` command alone, and the archive goes unchecked. The bundled TLS certificate and its CA use ML-DSA-65, and the key is public and for loopback demos only. The `curl` calls below need a curl built against OpenSSL 3.5 or later, which `curl --version` shows. The curl bundled with macOS is not one. Use `init --u2f` for a YubiKey 4. Once Compose is up, you can also click Deploy in a browser that accepts ML-DSA certificates and trusts `fixtures/localhost/ca.pem`. That CA can sign for any site, so trust it in a throwaway browser profile only. [Open the deploy demo](https://localhost:8443/)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/adrianchifor/shomei/main/install.sh | sh
-curl -fsSL https://github.com/adrianchifor/shomei/releases/latest/download/shomei-deploy-example.tar.gz | tar -xz
+curl -fsSLO https://github.com/adrianchifor/shomei/releases/latest/download/shomei-deploy-example.tar.gz
+gh attestation verify shomei-deploy-example.tar.gz --repo adrianchifor/shomei \
+  --signer-workflow adrianchifor/shomei/.github/workflows/release.yml &&
+  tar -xzf shomei-deploy-example.tar.gz
 
 shomei="$HOME/.local/bin/shomei"
 ca=fixtures/localhost/ca.pem
