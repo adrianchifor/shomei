@@ -28,7 +28,9 @@ impl UiConfig {
             ensure!(
                 (1..=80).contains(&title.chars().count())
                     && title.trim() == title
-                    && !title.chars().any(char::is_control),
+                    && !title.chars().any(|character| {
+                        character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
+                    }),
                 "ui.title must be 1 to 80 characters on one line"
             );
         }
@@ -229,7 +231,13 @@ mod tests {
         assert_eq!(named.auth_html.matches(escaped).count(), 2);
         assert!(!named.auth_html.contains(TITLE));
         assert!(named.auth_html.contains("Tap your YubiKey to continue."));
-        for refused in ["title = ''", "title = ' padded'", "title = \"two\\nlines\""] {
+        for refused in [
+            "title = ''",
+            "title = ' padded'",
+            "title = \"two\\nlines\"",
+            "title = \"two\\u2028lines\"",
+            "title = \"two\\u2029paragraphs\"",
+        ] {
             assert!(ui(refused).is_err(), "{refused}");
         }
         assert!(ui(&format!("title = '{}'", "a".repeat(81))).is_err());
