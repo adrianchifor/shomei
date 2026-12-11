@@ -204,6 +204,8 @@ Set `forwarding = true` and define `[scopes.fleet]` with permitted CIDRs and por
 
 Shomei selects the scope automatically when there's only one. Specify `--scope NAME` when there are multiple. To rely on your gateway's outbound network policy, configure a scope with `allow_all = true` and omit `cidrs`, `ports`, and `dns_suffixes`. It permits any reachable destination and port for TCP and HTTP. HTTPS tunnels still check `https_ports`, which defaults to `[443]`.
 
+Shomei refuses to forward to the address and port of any `http_upstream` or `[[http_upstreams]]` entry, so a forward approval cannot skip that site's sign-in, protected paths, or identity headers. The check compares resolved addresses, so it does not cover an upstream that is also reachable at another address or port, such as a published container port. A destination of `0.0.0.0` or `::` is refused as well, since it reaches the gateway's own host. Keep applications that trust identity headers or per-request approvals out of every forward scope.
+
 The main HTTPS listener handles reverse and forward HTTP/HTTPS traffic on port 8443 by default. Shomei identifies reverse destinations by hostname and port and forwards other destinations when enabled. Set `http_forwarding = false` for TCP-only forwarding. Shomei uses the URL passed to `sign` to select reverse or forward approval. A forward assertion approves one HTTP request or HTTPS tunnel. Add `--session` to reuse the approval until `session_ttl_seconds` expires.
 
 ```sh

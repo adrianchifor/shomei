@@ -178,8 +178,22 @@ fn state_with_auth(
         });
     }
     sites.sort_by_key(|site| site.hostname.is_some());
+    let mut reverse_upstreams = Vec::new();
     for site in sites {
         let origin = site.upstream.as_str().parse::<Uri>()?;
+        reverse_upstreams.push(Endpoint {
+            host: site
+                .upstream
+                .host_str()
+                .context("missing upstream host")?
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_owned(),
+            port: site
+                .upstream
+                .port_or_known_default()
+                .context("missing upstream port")?,
+        });
         let protected_session_ttl_seconds = site
             .protected_session_ttl_seconds
             .unwrap_or(config.protected_session_ttl_seconds);
@@ -237,6 +251,9 @@ fn state_with_auth(
                 );
             }
         }
+    }
+    if let Some(gateway) = &forward {
+        gateway.set_reverse_upstreams(reverse_upstreams);
     }
     let mut transport = HttpConnector::new();
     transport.enforce_http(false);
