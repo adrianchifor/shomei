@@ -231,7 +231,8 @@ fn reloads_identities_and_consumes_single_use_challenges() {
     ));
 
     let hers = CredentialID::from(shomei_core::testing::hash(alice.der_bytes()).to_vec());
-    assert!(auth.holder(&hers).is_some());
+    let proof = alice_record.identity_proof().unwrap();
+    assert!(auth.holder(&hers, &proof).is_some());
     let challenge = auth
         .start_login_with(Grant::Http, peer, Some(&hers))
         .unwrap();
@@ -248,7 +249,7 @@ fn reloads_identities_and_consumes_single_use_challenges() {
         Ok((Grant::Http, 0, None))
     ));
     let nobody = CredentialID::from(vec![0; 32]);
-    assert!(auth.holder(&nobody).is_none());
+    assert!(auth.holder(&nobody, &proof).is_none());
     assert!(
         auth.start_login_with(Grant::Http, peer, Some(&nobody))
             .is_err()
@@ -329,13 +330,13 @@ fn a_challenge_for_a_key_s_holder_takes_any_key_of_that_user() {
     let peer = "127.0.0.1".parse().unwrap();
     let keys = [p256(), p256(), p256(), p256()];
     let [desk, phone, other, unnamed] = &keys;
-    let entries: Vec<String> = keys
+    let records = keys
+        .each_ref()
+        .map(|key| fixture.provision(&origin, ACCOUNT, key));
+    let entries: Vec<String> = records
         .iter()
         .zip(["sam::", "sam::", "kim::", ""])
-        .map(|(key, user)| {
-            let record = fixture.provision(&origin, ACCOUNT, key);
-            format!("{user}{}", encode_identity(&record).unwrap())
-        })
+        .map(|(record, user)| format!("{user}{}", encode_identity(record).unwrap()))
         .collect();
     fs::write(&allowlist, entries.join("\n")).unwrap();
     let auth = Auth::load(
@@ -362,9 +363,16 @@ fn a_challenge_for_a_key_s_holder_takes_any_key_of_that_user() {
         challenge.options.public_key.allow_credentials.len()
     };
 
-    assert_eq!(auth.holder(&id(desk)), auth.holder(&id(phone)));
-    assert_ne!(auth.holder(&id(desk)), auth.holder(&id(other)));
-    assert_ne!(auth.holder(&id(unnamed)), auth.holder(&id(other)));
+    // A key's holder is known only to whoever proves they hold its record.
+    let [desk_proof, phone_proof, other_proof, unnamed_proof] = records
+        .each_ref()
+        .map(|record| record.identity_proof().unwrap());
+    let holder = |key: &KeyPair, proof: &[u8; 32]| auth.holder(&id(key), proof);
+    assert!(holder(desk, &desk_proof).is_some());
+    assert_eq!(holder(desk, &desk_proof), holder(phone, &phone_proof));
+    assert_ne!(holder(desk, &desk_proof), holder(other, &other_proof));
+    assert_ne!(holder(unnamed, &unnamed_proof), holder(other, &other_proof));
+    assert!(holder(desk, &phone_proof).is_none());
     assert_eq!(allowed(desk), 2);
     assert!(answers(desk, phone, 1));
     assert!(answers(phone, desk, 1));
@@ -434,11 +442,17 @@ pub(crate) struct TestSigner {
     origin: Url,
     key: KeyPair,
     flags: u8,
+    identity: String,
 }
 
 impl TestSigner {
     pub(crate) fn credential(&self) -> String {
         B64.encode(shomei_core::testing::hash(self.key.der_bytes()))
+    }
+
+    /// The key's identity proof, as a command line sends it.
+    pub(crate) fn identity(&self) -> String {
+        self.identity.clone()
     }
 
     pub(crate) fn sign(&self, challenge: &[u8], counter: u32) -> PublicKeyCredential {
@@ -485,6 +499,7 @@ pub(crate) fn test_auth(
             origin: origin.clone(),
             key,
             flags,
+            identity: B64.encode(record.identity_proof().unwrap()),
         },
     )
 }

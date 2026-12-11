@@ -11,7 +11,7 @@ use std::{
 use axum::{
     Extension, Json,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -36,9 +36,12 @@ struct Pending {
     secret: String,
     grant: Grant,
     /// The key of the command line that asked. Only its holder can approve,
-    /// and a holder has one approval waiting at a time.
+    /// and a holder has at most one approval waiting per client.
     key: CredentialID,
     holder: String,
+    /// The client that asked, as the limits count it: the /64 for IPv6.
+    client: IpAddr,
+    /// The address that asked, shown to the person who approves.
     peer: IpAddr,
     check: String,
     deadline: Instant,
@@ -72,7 +75,7 @@ impl Remotes {
         grant: Grant,
         key: CredentialID,
         holder: String,
-        peer: IpAddr,
+        peer: Peer,
     ) -> Result<(String, String, String), ApiError> {
         let mut seed = [0; 72];
         SystemRandom::new()
@@ -87,15 +90,28 @@ impl Remotes {
             seed[68..].iter().map(letter).collect::<String>()
         );
         let mut pending = self.lock()?;
-        // A new request takes the place of the holder's last one, which may
-        // have been lost or sent to the wrong person.
-        pending.retain(|_, entry| entry.holder != holder);
-        let held = pending.values().filter(|entry| entry.peer == peer).count();
-        if pending.len() >= self.limit || held >= self.per_ip {
+        let client = peer.challenge_key();
+        // A new request takes the place of the holder's last one from the
+        // same client, which may have been lost or sent to the wrong person.
+        // Requests from other clients stay, so that no one elsewhere can
+        // cancel them, and a refused request removes nothing.
+        let replaced = pending
+            .iter()
+            .find(|(_, entry)| entry.holder == holder && entry.client == client)
+            .map(|(code, _)| code.clone());
+        let kept = usize::from(replaced.is_some());
+        let held = pending
+            .values()
+            .filter(|entry| entry.client == client)
+            .count();
+        if pending.len() - kept >= self.limit || held - kept >= self.per_ip {
             return Err(ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too many pending approvals",
             ));
+        }
+        if let Some(code) = replaced {
+            pending.remove(&code);
         }
         pending.insert(
             code.clone(),
@@ -104,7 +120,8 @@ impl Remotes {
                 grant,
                 key,
                 holder,
-                peer,
+                client,
+                peer: peer.0,
                 check: check.clone(),
                 deadline: Instant::now() + TTL,
                 approved: None,
@@ -183,6 +200,9 @@ pub(super) struct Start {
     /// Ask for Tailscale SSH from the calling device, not for a site.
     tailscale: Option<super::TailscaleStart>,
     credential: String,
+    /// The key's identity proof. A missing one is refused like a wrong one.
+    #[serde(default)]
+    identity: String,
 }
 
 pub(super) async fn start(
@@ -195,7 +215,8 @@ pub(super) async fn start(
         return Err(CLI_ONLY);
     }
     let key: CredentialID = URL_SAFE_NO_PAD.decode(&body.credential).unwrap_or_default();
-    let holder = app.auth.holder(&key).ok_or(ApiError(
+    let proof = URL_SAFE_NO_PAD.decode(&body.identity).unwrap_or_default();
+    let holder = app.auth.holder(&key, &proof).ok_or(ApiError(
         StatusCode::FORBIDDEN,
         "the YubiKey of this command line is not enrolled",
     ))?;
@@ -224,7 +245,7 @@ pub(super) async fn start(
         }
         _ => Grant::Http,
     };
-    let (code, secret, check) = app.remotes.open(grant, key, holder, peer.challenge_key())?;
+    let (code, secret, check) = app.remotes.open(grant, key, holder, peer)?;
     Ok(Json(serde_json::json!({
         "url": format!("{}{PREFIX}/approve/{code}", app.origin),
         "approval": code,
@@ -315,7 +336,12 @@ pub(super) async fn page(
         pending.get(&code).map(drop).ok_or(UNKNOWN)
     };
     slow_unknown(known()).await?;
-    Ok(Html(app.ui.approve_html.clone()).into_response())
+    // The page that opened the link keeps no handle on this window.
+    let isolated = (
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    Ok(([isolated], Html(app.ui.approve_html.clone())).into_response())
 }
 
 pub(super) async fn script(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {

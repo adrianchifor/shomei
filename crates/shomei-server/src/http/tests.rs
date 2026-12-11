@@ -1395,8 +1395,13 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
 
     // An approval given on another device goes to the device that asked.
     const REMOTE: &str = "/_shomei/api/auth/tailscale/remote";
-    let ask =
-        |tailscale: Value| json!({ "credential": signer.credential(), "tailscale": tailscale });
+    let ask = |tailscale: Value| {
+        json!({
+            "credential": signer.credential(),
+            "identity": signer.identity(),
+            "tailscale": tailscale,
+        })
+    };
     let spend = |opened: &Value| json!({ "token": remote_token(opened)["Shomei ".len()..] });
     assert_eq!(
         send_as(REMOTE_START, ask(json!({})), "127.0.0.1")
@@ -1423,8 +1428,8 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
         shown["request"],
         "SSH over Tailscale from the device that asked"
     );
-    // An IPv6 caller is shown by its /64, as it is counted.
-    assert_eq!(shown["requested_from"], "fd7a:115c:a1e0::");
+    // An IPv6 caller is shown by its address, not by the /64 it is counted by.
+    assert_eq!(shown["requested_from"], LOCAL);
     assert_eq!(
         send_as(REMOTE, spend(&opened), LOCAL).await.status(),
         StatusCode::UNAUTHORIZED
@@ -2373,7 +2378,7 @@ async fn an_approval_given_on_another_device_is_spent_like_a_signature() {
     let (state, router, signer, identities, _dir) = identity_gateway("").await;
     name_key(&state, &identities, Some("alice@example.test"));
     let status = async |request: Request| send(&router, request).await.status();
-    let ask = json!({ "credential": signer.credential() });
+    let ask = json!({ "credential": signer.credential(), "identity": signer.identity() });
 
     assert_eq!(
         status(from_gateway_page(post_json(REMOTE_START, ask.clone()))).await,
@@ -2394,10 +2399,10 @@ async fn an_approval_given_on_another_device_is_spent_like_a_signature() {
     assert_eq!(code.len(), 43);
     assert_eq!(opened["check"].as_str().unwrap().len(), 9);
     let page = request(&format!("/_shomei/approve/{code}"));
-    assert_eq!(
-        status(page.body(Body::empty()).unwrap()).await,
-        StatusCode::OK
-    );
+    let page = send(&router, page.body(Body::empty()).unwrap()).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    // The page that opened the link keeps no handle on the approval window.
+    assert_eq!(page.headers()["cross-origin-opener-policy"], "same-origin");
     let details = from_gateway_page(post_json(
         "/_shomei/api/auth/remote/check",
         json!({ "approval": code }),
@@ -2475,6 +2480,86 @@ async fn an_approval_given_on_another_device_is_spent_like_a_signature() {
     assert_eq!(seen(signed_in).await, "alice@example.test|admin,user");
 }
 
+/// Only a machine that holds a key's public identity opens a link in its
+/// name, and a request replaces only the one before it from the same client.
+#[tokio::test]
+async fn a_remote_approval_needs_the_keys_identity_and_no_one_else_can_cancel_it() {
+    const HOME: &str = "2001:db8:0:1::10";
+    const AWAY: &str = "2001:db8:0:2::20";
+    const THIRD: &str = "2001:db8:0:3::30";
+    let (state, router, signer, identities, _dir) =
+        identity_gateway("[limits]\npending_per_ip = 1").await;
+    name_key(&state, &identities, Some("alice@example.test"));
+    let start_from = async |ip: &str, ask: Value| {
+        let mut request = post_json(REMOTE_START, ask);
+        request.extensions_mut().insert(Peer(ip.parse().unwrap()));
+        send(&router, request).await
+    };
+    let ask = json!({ "credential": signer.credential(), "identity": signer.identity() });
+    let pending = async |opened: &Value| {
+        let link = json!({ "approval": opened["approval"] });
+        let check = post_json("/_shomei/api/auth/remote/check", link);
+        let check = send(&router, from_gateway_page(check)).await;
+        (check.status() == StatusCode::OK).then_some(json_body(check).await)
+    };
+
+    // The credential ID, which a challenge lists, is not enough: a missing,
+    // wrong or other key's proof is refused as if the key were not enrolled.
+    let stranger =
+        json!({ "credential": URL_SAFE_NO_PAD.encode([7; 32]), "identity": signer.identity() });
+    let unknown = start_from(HOME, stranger).await;
+    assert_eq!(unknown.status(), StatusCode::FORBIDDEN);
+    let unknown = json_body(unknown).await;
+    let origin = "https://localhost:8443".parse().unwrap();
+    let other = shomei_core::testing::Fixture::new().provision(
+        &origin,
+        "operator",
+        &shomei_core::testing::p256(),
+    );
+    let other = URL_SAFE_NO_PAD.encode(other.identity_proof().unwrap());
+    for identity in [None, Some(URL_SAFE_NO_PAD.encode([7; 32])), Some(other)] {
+        let mut guess = json!({ "credential": signer.credential() });
+        if let Some(identity) = identity {
+            guess["identity"] = identity.into();
+        }
+        let refused = start_from(HOME, guess).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert_eq!(json_body(refused).await, unknown);
+    }
+
+    // A request from elsewhere leaves this one waiting, also once approved,
+    // and the page shows the whole address that asked.
+    let first = json_body(start_from(HOME, ask.clone()).await).await;
+    assert_eq!(pending(&first).await.unwrap()["requested_from"], HOME);
+    let second = json_body(start_from(AWAY, ask.clone()).await).await;
+    assert!(pending(&first).await.is_some());
+    approve_link(&router, &signer, &first["approval"], 1).await;
+    let third = json_body(start_from(AWAY, ask.clone()).await).await;
+    // Asking again from the same client replaces the request from there.
+    assert!(pending(&second).await.is_none());
+    assert!(pending(&third).await.is_some());
+    assert_eq!(pending(&first).await.unwrap()["approved"], true);
+    let collected = spoofed("/").header(AUTHORIZATION, remote_token(&first));
+    let collected = send(&router, collected.body(Body::empty()).unwrap()).await;
+    assert_eq!(seen(collected).await, "alice@example.test|admin,user");
+
+    // A request refused for the per-client limit cancels nothing. THIRD
+    // already waits on a link for another holder, the same key while its
+    // entry named no one, so Alice's request from there is refused and her
+    // link from AWAY stays.
+    name_key(&state, &identities, None);
+    assert_eq!(
+        start_from(THIRD, ask.clone()).await.status(),
+        StatusCode::OK
+    );
+    name_key(&state, &identities, Some("alice@example.test"));
+    assert_eq!(
+        start_from(THIRD, ask).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!(pending(&third).await.is_some());
+}
+
 #[tokio::test]
 async fn a_remote_approval_covers_protected_paths_and_single_requests() {
     let site = r#"protected_paths = ["/deploy"]
@@ -2484,6 +2569,7 @@ async fn a_remote_approval_covers_protected_paths_and_single_requests() {
     let open = async |access: Value| {
         let mut ask = access;
         ask["credential"] = signer.credential().into();
+        ask["identity"] = signer.identity().into();
         json_body(send(&router, post_json(REMOTE_START, ask)).await).await
     };
     let deploy = |path: &str, token: &str| {

@@ -73,6 +73,8 @@ struct Device {
     key: DeviceKey,
     user: User,
     digest: [u8; 32],
+    /// What a command line sends to show it holds this key's public record.
+    proof: [u8; 32],
     counter_file: PathBuf,
     counter: Mutex<u32>,
 }
@@ -81,6 +83,7 @@ struct VerifiedIdentity {
     key: DeviceKey,
     user: User,
     fingerprint: [u8; 32],
+    proof: [u8; 32],
 }
 
 struct Pending {
@@ -291,6 +294,7 @@ impl Auth {
                     key,
                     user: user.map(Arc::from),
                     fingerprint,
+                    proof: record.identity_proof()?,
                 });
                 Ok(())
             },
@@ -309,6 +313,7 @@ impl Auth {
             key,
             user,
             fingerprint,
+            proof,
         } in verified
         {
             let id = key.cred_id().clone();
@@ -316,11 +321,18 @@ impl Auth {
             // issued under its old user end.
             let device = match previous.get(&id).filter(|device| {
                 device.digest == fingerprint
+                    && device.proof == proof
                     && device.user == user
                     && std::mem::discriminant(&device.key) == std::mem::discriminant(&key)
             }) {
                 Some(device) => device.clone(),
-                None => Arc::new(Device::load(&self.counters_dir, key, user, fingerprint)?),
+                None => Arc::new(Device::load(
+                    &self.counters_dir,
+                    key,
+                    user,
+                    fingerprint,
+                    proof,
+                )?),
             };
             devices.insert(id, device);
         }
@@ -340,10 +352,13 @@ impl Auth {
     }
 
     /// Who holds the enrolled `key`: the user its entry names, or the key
-    /// itself when it names no one.
-    pub fn holder(&self, key: &CredentialID) -> Option<String> {
+    /// itself when it names no one. `proof` must be the key's
+    /// [`StaticIdentity::identity_proof`](shomei_core::StaticIdentity::identity_proof).
+    pub fn holder(&self, key: &CredentialID, proof: &[u8]) -> Option<String> {
         let devices = self.devices.read().ok()?;
-        let device = devices.get(key)?;
+        let device = devices.get(key).filter(|device| {
+            aws_lc_rs::constant_time::verify_slices_are_equal(&device.proof, proof).is_ok()
+        })?;
         Some(match &device.user {
             Some(user) => format!("user {user}"),
             None => format!("key {}", B64.encode(key)),
@@ -479,7 +494,13 @@ struct ClientContext {
 }
 
 impl Device {
-    fn load(directory: &Path, key: DeviceKey, user: User, digest: [u8; 32]) -> Result<Self> {
+    fn load(
+        directory: &Path,
+        key: DeviceKey,
+        user: User,
+        digest: [u8; 32],
+        proof: [u8; 32],
+    ) -> Result<Self> {
         let counter_file = directory.join(B64.encode(digest));
         let initial = key.credential().counter;
         let counter = match fs::read_to_string(&counter_file) {
@@ -495,6 +516,7 @@ impl Device {
             key: key.without_attestation(),
             user,
             digest,
+            proof,
             counter_file,
             counter: Mutex::new(counter),
         })

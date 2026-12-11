@@ -219,7 +219,7 @@ shomei ssh --tailscale --proxy https://shomei.example.ts.net:8443 ubuntu@deploy.
 
 People approve their own devices. Name each key's holder in the allowlist with `user::token`, where `user` is the login the person has on the tailnet, usually their email. The gateway asks `tailscaled` who owns the calling device and refuses a key whose entry names another user or no one. The comparison ignores ASCII case.
 
-With `--remote` the command prints a link and a code, and the approval comes from a key on another device that can reach the gateway, such as an NFC key at a phone. The gateway approves the device that ran the command, and only that device can collect the approval. The rules of a remote approval apply: the same user's keys only, one link per person, five minutes.
+With `--remote` the command prints a link and a code, and the approval comes from a key on another device that can reach the gateway, such as an NFC key at a phone. The gateway approves the device that ran the command, and only that device can collect the approval. The rules of a remote approval apply: the machine proves it holds the key's public identity, only the same user's keys approve, asking again from the same machine cancels its earlier link, and a link lasts five minutes.
 
 An SDK caller that only wants the device approved, to connect with its own SSH client later, calls `approve_tailscale_ssh(None)`, or `remote_tailscale_approval` and `tailscale_ssh_with` for an approval from another device. The host is optional unless `tailscale_ssh.target` is set. Both approval calls return when the approval ends, in Unix seconds, so a caller that keeps it can skip the key until then.
 
@@ -332,6 +332,8 @@ To avoid a touch per request on a reverse site, send the assertion once, keep th
 ### Approve from a machine without the key
 
 `Client::remote_approval` asks the gateway for a link, and needs no key on the machine. It takes the same `HttpAccess` as `sign_http`, and the public identity of the key that will approve, from `identity::load`. Show the person `url` and `check`. They open the link where the key is, compare the code and approve. `Client::remote_assertion` waits for that and returns a token to send where `Assertion::token` goes. It fails when the link expires, five minutes after it was made.
+
+The SDK proves to the gateway that the machine holds that identity, so the identity file is what lets a machine ask on the person's behalf. It is not a secret, but the gateway never hands it out, and a credential ID alone opens no link. Asking again from the same machine cancels its earlier link. The SDK refuses a link that is not the gateway's own approval page, and a code the gateway would not make. Tell the person to approve only a link they started, and to check the code.
 
 ```rust
 let identity = identity::load(&identity::default_path()?)?;

@@ -90,6 +90,25 @@ impl StaticIdentity {
         self.attestation.raw_id.as_ref()
     }
 
+    /// Proof that the caller holds this record, which a gateway asks for
+    /// before it opens an approval on another device in the key's name:
+    /// SHA-256 over `shomei:identity-proof:v1\0`, the 32 nonce bytes made at
+    /// enrollment and the credential ID. A gateway never sends the nonce, and
+    /// neither a credential ID nor an assertion reveals it, so only a machine
+    /// with the identity file or the allowlist token can compute this.
+    pub fn identity_proof(&self) -> Result<[u8; 32]> {
+        let nonce = B64.decode(&self.nonce)?;
+        ensure!(nonce.len() == 32, "invalid identity nonce");
+        Ok(sha256(
+            &[
+                b"shomei:identity-proof:v1\0",
+                nonce.as_slice(),
+                self.credential(),
+            ]
+            .concat(),
+        ))
+    }
+
     /// Whether a gateway needs `allow_older_yubikey_5` to accept this key.
     pub fn needs_older_yubikey_5(&self) -> bool {
         crate::attested_by_older_root(&self.attestation)
