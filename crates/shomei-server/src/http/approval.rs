@@ -88,6 +88,12 @@ pub struct Intent {
 }
 
 impl Intent {
+    /// What a reusable approval covers and for how long, for the prompt.
+    pub(super) fn reuse(&self) -> Option<serde_json::Value> {
+        let scope = self.rule.as_deref().filter(|_| self.ttl > 0)?;
+        Some(serde_json::json!({ "scope": scope, "ttl_seconds": self.ttl }))
+    }
+
     fn new(host: Endpoint, method: Method, target: PathAndQuery, policy: Policy<'_>) -> Self {
         Self {
             host,
@@ -371,6 +377,7 @@ pub(super) async fn check(
         "host": intent.host.to_string(),
         "ready": ready,
         "scope": intent.rule.as_deref().filter(|_| intent.ttl > 0),
+        "reuse": intent.reuse(),
     })))
 }
 

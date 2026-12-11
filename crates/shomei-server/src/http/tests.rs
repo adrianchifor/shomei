@@ -801,12 +801,20 @@ async fn browser_and_cli_approvals_follow_protected_path_session_ttls() {
         request
     };
     let browser_post = |path, value| context(post_json(path, value), gateway);
-    let approve = async |path, counter| {
+    let approve = async |path: &str, counter| {
         let start = send(&router, browser_post("/_shomei/api/auth/start", json!({
             "browser_approval": { "host": site, "request": { "method": "POST", "path": path } }
         }))).await;
         assert_eq!(start.status(), StatusCode::OK);
-        let signed = signed_answer(&signer, &json_body(start).await, counter);
+        let start = json_body(start).await;
+        // The prompt is told what a reusable approval covers, and for how long.
+        let reuse = if path.starts_with("/api/jobs/production") {
+            json!(null)
+        } else {
+            json!({ "scope": "/api/jobs", "ttl_seconds": 60 })
+        };
+        assert_eq!(start["reuse"], reuse);
+        let signed = signed_answer(&signer, &start, counter);
         let issued = send(&router, browser_post("/_shomei/api/auth/finish", signed)).await;
         assert_eq!(issued.status(), StatusCode::OK);
         assert!(!issued.headers().contains_key(SET_COOKIE));
@@ -851,7 +859,12 @@ async fn browser_and_cli_approvals_follow_protected_path_session_ttls() {
         .insert(HOST, HeaderValue::from_static("jobs.example.test:8443"));
     let ready = send(&router, context(probe, site_origin)).await;
     assert_eq!(ready.status(), StatusCode::OK);
-    assert_eq!(json_body(ready).await["ready"], true);
+    let ready = json_body(ready).await;
+    assert_eq!(ready["ready"], true);
+    assert_eq!(
+        ready["reuse"],
+        json!({ "scope": "/api/jobs", "ttl_seconds": 60 })
+    );
 
     for path in [path, "/api/jobs/another/run"] {
         let res = send(&router, deploy(Method::POST, site, path, token)).await;

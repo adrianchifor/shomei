@@ -129,6 +129,16 @@ pub struct Challenge<T> {
     challenge_id: Uuid,
     #[serde(flatten)]
     options: T,
+    /// What a reusable browser approval covers, for the prompt to say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reuse: Option<serde_json::Value>,
+}
+
+impl<T> Challenge<T> {
+    pub fn with_reuse(mut self, reuse: Option<serde_json::Value>) -> Self {
+        self.reuse = reuse;
+        self
+    }
 }
 
 #[derive(Deserialize)]
@@ -431,6 +441,7 @@ impl Auth {
         Ok(Challenge {
             challenge_id,
             options,
+            reuse: None,
         })
     }
 

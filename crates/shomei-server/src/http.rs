@@ -1128,9 +1128,9 @@ async fn login_start(
                 ));
             }
             let intent = approval::intent(app, browser)?;
-            return Ok(Json(
-                app.auth.start_login(Grant::BrowserApproval(intent), peer)?,
-            ));
+            let reuse = intent.reuse();
+            let challenge = app.auth.start_login(Grant::BrowserApproval(intent), peer)?;
+            return Ok(Json(challenge.with_reuse(reuse)));
         }
         if let Some(browser) = body.browser_login.take() {
             let host = match browser.app {
