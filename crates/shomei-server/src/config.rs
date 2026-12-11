@@ -14,6 +14,8 @@ use shomei_core::MAX_TTL_SECONDS;
 pub use shomei_core::{is_tailnet_ip, is_tailscale_target, validate_origin};
 use url::Url;
 
+use crate::http::{dashed, remove_headers};
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -120,7 +122,7 @@ fn user_header_name(name: &str) -> Result<HeaderName> {
             "x-forwarded-proto",
             crate::http::approval::HEADER,
         ]
-        .contains(&header.as_str()),
+        .contains(&&*dashed(header.as_str())),
         "user header {name:?} is reserved"
     );
     Ok(header)
@@ -167,7 +169,7 @@ impl UserHeaders {
             for (header, value) in headers {
                 let header = user_header_name(header)?;
                 ensure!(
-                    header != self.user,
+                    dashed(header.as_str()) != dashed(self.user.as_str()),
                     "user headers cannot set the user header {}",
                     self.user
                 );
@@ -247,12 +249,12 @@ impl UserHeaders {
     /// Replaces whatever the client sent in these headers with the identity
     /// of `user`, or with nothing for a request nobody approved.
     pub fn apply(&self, headers: &mut axum::http::HeaderMap, user: Option<&str>) {
-        headers.remove(&self.user);
         // A poisoned table names no one, and still drops what the client sent.
         let table = self.table.read().unwrap_or_else(|table| table.into_inner());
-        for name in &table.names {
-            headers.remove(name);
-        }
+        remove_headers(headers, |name| {
+            let named = |header: &HeaderName| dashed(header.as_str()) == name;
+            named(&self.user) || table.names.iter().any(named)
+        });
         let Some(user) = user else {
             return;
         };

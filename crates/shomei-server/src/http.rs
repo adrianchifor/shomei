@@ -3,6 +3,7 @@ mod remote;
 pub(crate) mod stall;
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     convert::Infallible,
     net::{IpAddr, SocketAddr},
@@ -1637,6 +1638,7 @@ async fn reverse(
         Err(error) => return error.into_response(),
     };
     let approval_policy = approval::policy(upstream, request.uri().path());
+    let public = upstream.protected_paths.is_some() && approval_policy.is_none();
     // Whoever approved this request, once a session, an approval or an
     // assertion has shown it.
     let mut user: User = None;
@@ -1725,11 +1727,15 @@ async fn reverse(
         .await;
         match result {
             Ok((generation, bound, signer)) => {
-                user = signer;
                 if let Err(error) = check_generation(&app, generation) {
                     return error.into_response();
                 }
-                let cookie = if bound {
+                // A public path is the same for everyone, so an approval sent
+                // there names no one and opens no session this site reads.
+                if !public {
+                    user = signer;
+                }
+                let cookie = if bound || public {
                     Ok(None)
                 } else if let Some(policy) = approval_policy {
                     approval::issue_cookie(&app, &request, policy, generation, user.clone())
@@ -1760,32 +1766,25 @@ async fn reverse(
     *request.version_mut() = axum::http::Version::HTTP_11;
     let headers = request.headers_mut();
     headers.remove(HOST);
-    headers.remove("forwarded");
-    headers.remove("x-real-ip");
-    let spoofed: Vec<_> = headers
-        .keys()
-        .filter(|name| name.as_str().starts_with("x-forwarded-"))
-        .cloned()
-        .collect();
-    for name in spoofed {
-        headers.remove(name);
-    }
-    if upstream.protected_paths.is_some() {
-        for name in [
-            "x-original-url",
-            "x-original-uri",
-            "x-original-path",
-            "x-rewrite-url",
-            "x-rewrite-uri",
-            "x-envoy-original-path",
-            // Approvals are bound to the method the gateway sees.
-            "x-http-method-override",
-            "x-http-method",
-            "x-method-override",
-        ] {
-            headers.remove(name);
-        }
-    }
+    remove_headers(headers, |name| {
+        name == "forwarded"
+            || name == "x-real-ip"
+            || name.starts_with("x-forwarded-")
+            || upstream.protected_paths.is_some()
+                && [
+                    "x-original-url",
+                    "x-original-uri",
+                    "x-original-path",
+                    "x-rewrite-url",
+                    "x-rewrite-uri",
+                    "x-envoy-original-path",
+                    // Approvals are bound to the method the gateway sees.
+                    "x-http-method-override",
+                    "x-http-method",
+                    "x-method-override",
+                ]
+                .contains(&name)
+    });
     if let Some(identity) = &upstream.user_headers {
         identity.apply(headers, user.as_deref());
     }
@@ -1813,8 +1812,6 @@ async fn reverse(
         return StatusCode::BAD_GATEWAY.into_response();
     }
     filter_cookies(response.headers_mut(), SET_COOKIE);
-    let public =
-        upstream.protected_paths.is_some() && approval_policy.is_none() && session.is_none();
     if let Some(session) = session {
         response.headers_mut().append(SET_COOKIE, session);
     }
@@ -1877,6 +1874,28 @@ pub(crate) fn strip_hop_headers(headers: &mut HeaderMap) -> Result<(), ()> {
         headers.remove(name);
     }
     Ok(())
+}
+
+/// A header name with each `_` read as `-`. Stacks that turn header names
+/// into CGI variables read `X_User` and `X-User` alike, as `HTTP_X_USER`.
+pub(crate) fn dashed(name: &str) -> Cow<'_, str> {
+    if name.contains('_') {
+        Cow::Owned(name.replace('_', "-"))
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+/// Removes every header whose [`dashed`] name `removed` names.
+pub(crate) fn remove_headers(headers: &mut HeaderMap, removed: impl Fn(&str) -> bool) {
+    let names: Vec<_> = headers
+        .keys()
+        .filter(|name| removed(&dashed(name.as_str())))
+        .cloned()
+        .collect();
+    for name in names {
+        headers.remove(name);
+    }
 }
 
 fn forwarded_host(host: &Endpoint) -> String {

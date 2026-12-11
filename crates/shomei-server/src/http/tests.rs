@@ -539,8 +539,10 @@ async fn selective_paths_require_fresh_approval_and_other_paths_are_public() {
     let exact = signed_for(bound(deploy, "POST"), Method::POST, "/api/deploy?env=prod").await;
     assert_eq!(exact.status(), StatusCode::OK);
     let home = "https://localhost:8443/";
+    // A public path opens no session, whatever the approval covers.
     let site = signed_for(json!({ "http_destination": home }), Method::GET, "/").await;
-    assert!(site.headers().contains_key(SET_COOKIE));
+    assert_eq!(site.status(), StatusCode::OK);
+    assert!(!site.headers().contains_key(SET_COOKIE));
     let exact = signed_for(bound(home, "GET"), Method::GET, "/").await;
     assert_eq!(exact.status(), StatusCode::OK);
     assert!(!exact.headers().contains_key(SET_COOKIE));
@@ -2074,7 +2076,8 @@ fn signed_answer(signer: &TestSigner, start: &Value, counter: u32) -> Value {
 }
 
 /// A gateway in front of an upstream that answers with the two identity
-/// headers it received, as `user|roles`, with `-` for a missing one.
+/// headers it received, as `user|roles`, with `-` for a missing one. It
+/// lists the received header names that hold an underscore in `x-underscored`.
 async fn identity_gateway(
     site: &str,
 ) -> (
@@ -2129,7 +2132,17 @@ async fn identity_gateway(
                     assert!(values.next().is_none());
                     value.to_owned()
                 };
-                format!("{}|{}", header("x-user"), header("x-roles"))
+                let mut underscored: Vec<_> = request
+                    .headers()
+                    .keys()
+                    .map(HeaderName::as_str)
+                    .filter(|name| name.contains('_'))
+                    .collect();
+                underscored.sort_unstable();
+                (
+                    [("x-underscored", underscored.join(","))],
+                    format!("{}|{}", header("x-user"), header("x-roles")),
+                )
             }),
         )
         .await
@@ -2245,6 +2258,97 @@ async fn a_protected_path_names_its_approver_and_a_public_path_names_no_one() {
     let public = spoofed("/status").header(COOKIE, approval);
     let public = send(&router, public.body(Body::empty()).unwrap()).await;
     assert_eq!(seen(public).await, "-|-");
+}
+
+#[tokio::test]
+async fn an_approval_sent_to_a_public_path_names_no_one_and_opens_no_session() {
+    let (state, router, signer, identities, _dir) =
+        identity_gateway(r#"protected_paths = ["/deploy"]"#).await;
+    name_key(&state, &identities, Some("alice@example.test"));
+
+    let assertion = sign_in(&router, &signer, 1).await;
+    let signed = || {
+        let request = spoofed("/status").header(AUTHORIZATION, &assertion);
+        request.body(Body::empty()).unwrap()
+    };
+    let public = send(&router, signed()).await;
+    assert!(!public.headers().contains_key(SET_COOKIE));
+    assert_eq!(seen(public).await, "-|-");
+    // The assertion is spent all the same.
+    let again = send(&router, signed()).await;
+    assert_eq!(again.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// The claims of [`spoofed`] spelled with underscores, which stacks that turn
+/// header names into CGI variables read as the dashed names, and one header
+/// with an underscore that the gateway has no reason to remove.
+fn underscored(path: &str) -> http::request::Builder {
+    request(path)
+        .header("X_User", "mallory@example.test")
+        .header("x_roles", "admin")
+        .header("X-Forwarded_User", "mallory@example.test")
+        .header("x_forwarded_host", "elsewhere.example.test")
+        .header("x_trace_id", "1")
+}
+
+/// The header names with an underscore that reached the upstream.
+fn arrived(response: &Response) -> &str {
+    response.headers()["x-underscored"].to_str().unwrap()
+}
+
+#[tokio::test]
+async fn identity_headers_spelled_with_underscores_do_not_reach_the_upstream() {
+    let (state, router, signer, identities, _dir) = identity_gateway("").await;
+    name_key(&state, &identities, Some("alice@example.test"));
+
+    let assertion = sign_in(&router, &signer, 1).await;
+    let signed = underscored("/").header(AUTHORIZATION, assertion);
+    let signed = send(&router, signed.body(Body::empty()).unwrap()).await;
+    let session = shomei_cookie(&signed);
+    assert_eq!(arrived(&signed), "x_trace_id");
+    assert_eq!(seen(signed).await, "alice@example.test|admin,user");
+    let reused = underscored("/").header(COOKIE, session);
+    let reused = send(&router, reused.body(Body::empty()).unwrap()).await;
+    assert_eq!(arrived(&reused), "x_trace_id");
+    assert_eq!(seen(reused).await, "alice@example.test|admin,user");
+}
+
+#[test]
+fn user_headers_named_with_underscores_drop_their_dashed_spellings() {
+    let table = toml::from_str("[\"alice@example.test\"]\nX_Roles = \"admin\"").unwrap();
+    let identity = UserHeaders::parse(Some("X_User"), &table, None)
+        .unwrap()
+        .unwrap();
+    let mut headers = HeaderMap::new();
+    for name in ["x-user", "x-roles", "x-trace-id"] {
+        headers.insert(name, HeaderValue::from_static("mallory@example.test"));
+    }
+    identity.apply(&mut headers, None);
+    assert_eq!(headers.keys().collect::<Vec<_>>(), ["x-trace-id"]);
+}
+
+#[tokio::test]
+async fn a_protected_site_drops_underscored_identity_and_method_headers() {
+    let (state, router, signer, identities, _dir) =
+        identity_gateway(r#"protected_paths = ["/deploy"]"#).await;
+    name_key(&state, &identities, Some("alice@example.test"));
+    let overridden = |path| {
+        underscored(path)
+            .header("x_http_method_override", "GET")
+            .header("X-Method_Override", "GET")
+    };
+
+    let public = send(&router, overridden("/status").body(Body::empty()).unwrap()).await;
+    assert_eq!(arrived(&public), "x_trace_id");
+    assert_eq!(seen(public).await, "-|-");
+
+    let assertion = sign_in(&router, &signer, 1).await;
+    let approved = overridden("/deploy")
+        .method(Method::POST)
+        .header(AUTHORIZATION, assertion);
+    let approved = send(&router, approved.body(Body::empty()).unwrap()).await;
+    assert_eq!(arrived(&approved), "x_trace_id");
+    assert_eq!(seen(approved).await, "alice@example.test|admin,user");
 }
 
 #[tokio::test]
@@ -2591,12 +2695,20 @@ fn user_headers_cannot_take_over_headers_the_gateway_owns() {
             "is reserved",
         ),
         (
+            "user_header = \"X_Forwarded_Host\"".to_owned(),
+            "is reserved",
+        ),
+        (
             "user_header = \"not a header\"".to_owned(),
             "invalid user header name",
         ),
         (roles("alice@example.test", "Authorization"), "is reserved"),
         (
             roles("alice@example.test", "x-user"),
+            "cannot set the user header",
+        ),
+        (
+            roles("alice@example.test", "x_user"),
             "cannot set the user header",
         ),
         (roles("alice example", "X-Roles"), "invalid user name"),

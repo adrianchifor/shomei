@@ -140,7 +140,7 @@ X-Forwarded-Roles = "admin,deploy"
 
 The gateway reloads the file when it changes, and the new headers apply to sessions that are already open. A file that fails to parse is logged and the last valid one stays in effect. Deleting the file removes every user's extra headers. The file must exist when the gateway starts.
 
-The gateway removes these headers from every incoming request before it sets them, so a client cannot claim to be someone. A request nobody approved, such as one to a public path beside `protected_paths`, reaches the upstream without them, and so does a request approved with a key whose entry names no one. Omit `protected_paths` when the application needs the user on every request. Changing the user of a key ends its sessions. The application must accept these headers from the gateway only, so keep its listener private.
+The gateway removes these headers from every incoming request before it sets them, so a client cannot claim to be someone. It removes their spellings with underscores in place of dashes too, such as `X_Forwarded_User`, which some application stacks read as the same header. A request nobody approved reaches the upstream without them. So does every request to a public path beside `protected_paths`, even one that carries an approval, and a request approved with a key whose entry names no one. Omit `protected_paths` when the application needs the user on every request. Changing the user of a key ends its sessions. The application must accept these headers from the gateway only, so keep its listener private.
 
 ### Add a browser approval overlay
 
