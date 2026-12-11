@@ -14,7 +14,7 @@ TLS prefers hybrid post-quantum key exchange (X25519MLKEM768), and mTLS client c
   <img src="docs/yubikey-prompt.png" width="360" alt="Browser prompting for a security key touch on the Shomei sign-in page">
 </p>
 
-Audited by Mythos. [Audit report](audits/2026-11-security-audit.pdf) · [Pentest](PENTEST.md)
+Audited by Mythos. [Audit report](audits/2026-12-security-audit.pdf) · [November 2026](audits/2026-11-security-audit.pdf) · [Pentest](PENTEST.md)
 
 ## Quickstart
 
