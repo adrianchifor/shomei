@@ -137,6 +137,53 @@ fn the_built_in_policy_trusts_the_older_root_only_when_asked() {
 }
 
 #[test]
+fn the_older_root_vouches_only_for_the_models_it_attests() {
+    let older = older_root().unwrap();
+    let models = |policy: YubikeyPolicy| {
+        let ca = policy
+            .roots
+            .cas()
+            .values()
+            .find(|ca| ca.ca().to_der().unwrap() == older.as_ref())?;
+        Some(ca.aaguids().keys().map(Uuid::to_string).collect::<Vec<_>>())
+    };
+    assert_eq!(models(YubikeyPolicy::new(false, false).unwrap()), None);
+    // The firmware 5.7.1 standard profile models, by the FIDO metadata service.
+    assert_eq!(
+        models(YubikeyPolicy::new(false, true).unwrap()).unwrap(),
+        [
+            "19083c3d-8383-4b18-bc03-8f1c9ab2fd1b",
+            "a02167b9-ae71-4ac7-9a07-06432ebb6f1c",
+            "a25342c0-3cdc-4414-8e46-f4807fca511c",
+        ]
+    );
+    // The firmware 5.7.4 and later models, and the 5.7.1 enterprise profile
+    // ones, which chain to other Yubico roots. They still enroll under the
+    // current root where it attests them.
+    for model in [
+        "24673149-6c86-42e7-98d9-433fb5b73296",
+        "3aa78eb1-ddd8-46a8-a821-8f8ec57a7bd5",
+        "3b24bf49-1d45-4484-a917-13175df0867b",
+        "4599062e-6926-4fe7-9566-9e8fb1aedaa0",
+        "4fc84f16-2545-4e53-b8fc-7bf4d7282a10",
+        "662ef48a-95e2-4aaa-a6c1-5b9c40375824",
+        "6ab56fad-881f-4a43-acb2-0be065924522",
+        "b2c1a50b-dad8-4dc7-ba4d-0ce9597904bc",
+        "d7781e5d-e353-46aa-afe2-3ca49f13332a",
+        "ff4dac45-ede8-4ec2-aced-cf66103f4335",
+        "1ac71f64-468d-4fe0-bef1-0e5f2f551f18",
+        "20ac7a17-c814-4833-93fe-539f0d5e3389",
+        "b90e7dc1-316e-4fee-a25a-56a666a670fe",
+    ] {
+        assert!(
+            provisioning_model(Uuid::parse_str(model).unwrap()),
+            "{model}"
+        );
+        assert!(!YUBIKEY_5_7_MODELS.contains(&model), "{model}");
+    }
+}
+
+#[test]
 fn firmware_5_8_models_can_enroll() {
     // The standard and enterprise profile AAGUIDs of the YubiKey 5 Series
     // with firmware 5.8, from Yubico's table.
