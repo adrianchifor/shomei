@@ -15,10 +15,13 @@ Shomei ships as two binaries. `shomei-server` is the gateway. `shomei` is the CL
      --signer-workflow adrianchifor/shomei/.github/workflows/release.yml
    ```
 
-   For a native gateway, install `shomei-server` to `~/.local/bin`.
+   For a native gateway that runs as a service, put `shomei-server` in a root-owned directory such as `/usr/local/bin`. Anything running as your account can replace a binary in a directory that account can write. The installers take the directory from `SHOMEI_INSTALL_DIR` and default to `~/.local/bin`, which suits the CLI. Run the installer as yourself, so that it verifies the download with your GitHub CLI sign-in, and copy the binary into place as root.
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/adrianchifor/shomei/main/install-server.sh | sh
+   dir=$(mktemp -d)
+   curl -fsSL https://raw.githubusercontent.com/adrianchifor/shomei/main/install-server.sh |
+     SHOMEI_INSTALL_DIR="$dir" sh &&
+     sudo install -m 0755 "$dir/shomei-server" /usr/local/bin/shomei-server
    ```
 2. Install the CLI on the machine with the YubiKey.
 

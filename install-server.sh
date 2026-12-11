@@ -1,5 +1,6 @@
 #!/bin/sh
 # Installs shomei-server, the Shomei gateway, from the latest release.
+# Set SHOMEI_INSTALL_DIR to install somewhere other than ~/.local/bin.
 set -eu
 
 binary=shomei-server
@@ -13,7 +14,7 @@ esac
 
 repo=adrianchifor/shomei
 release=https://github.com/$repo/releases/latest/download
-destination=$HOME/.local/bin
+destination=${SHOMEI_INSTALL_DIR:-$HOME/.local/bin}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -48,6 +49,11 @@ else
         'Install the GitHub CLI (gh) and sign in to verify it.' >&2
 fi
 
-mkdir -p "$destination"
+if ! mkdir -p "$destination" || [ ! -w "$destination" ]; then
+    printf '%s\n' \
+        "Cannot write to $destination. Set SHOMEI_INSTALL_DIR to a directory you can write to." \
+        'Nothing was installed.' >&2
+    exit 1
+fi
 install -m 0755 "$tmp/$asset" "$destination/$binary"
 printf 'Installed %s/%s\n' "$destination" "$binary"
