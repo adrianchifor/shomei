@@ -6,13 +6,16 @@ use rustls::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, watch},
+    sync::watch,
     time::timeout,
 };
 use tokio_rustls::TlsConnector;
 
 use super::*;
-use crate::forward::{self, FIXED_TCP_GRANT, Gateway};
+use crate::{
+    Capacity,
+    forward::{self, FIXED_TCP_GRANT, Gateway},
+};
 
 #[tokio::test]
 async fn tcp_requires_the_issued_client_key_and_closes_at_expiry() {
@@ -45,12 +48,13 @@ async fn tcp_requires_the_issued_client_key_and_closes_at_expiry() {
     let mut roots = RootCertStore::empty();
     roots.add(identity.certs[0].clone()).unwrap();
     let tls = identity.server(Some(&proxy.issuer)).unwrap();
-    let handshakes = Arc::new(Semaphore::new(32));
+    let handshakes = Capacity::new(32, 100);
     let (generation, allowed) = watch::channel(0);
     let gateway = tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
+        while let Ok((socket, peer)) = listener.accept().await {
             tokio::spawn(forward::serve(
                 socket,
+                peer,
                 tls.clone(),
                 proxy.clone(),
                 handshakes.clone(),

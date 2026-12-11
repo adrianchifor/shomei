@@ -22,13 +22,13 @@ use shomei_client::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, watch},
+    sync::watch,
     time::timeout,
 };
 use tokio_rustls::TlsConnector;
 
 use crate::{
-    forward,
+    Capacity, forward,
     tls::{csr_key, tests::server_fixture},
 };
 
@@ -65,15 +65,16 @@ async fn mtls_tunnels_keep_their_connection_slot_until_they_close() {
     let addr = listener.local_addr().unwrap();
     let capacity = crate::Capacity::new(8, 25);
     let tls = identity.server(Some(&proxy.issuer)).unwrap();
-    let handshakes = Arc::new(Semaphore::new(8));
+    let handshakes = Capacity::new(8, 100);
     let (_generation, allowed) = watch::channel(0);
     let gateway = proxy.clone();
     let server = tokio::spawn(crate::serve(
         listener,
         capacity.clone(),
-        move |socket, _| {
+        move |socket, peer| {
             forward::serve(
                 socket,
+                peer,
                 tls.clone(),
                 gateway.clone(),
                 handshakes.clone(),
@@ -167,13 +168,14 @@ async fn fixed_named_and_scoped_tcp_share_an_mtls_listener() {
     forward::validate_scopes(&proxy.scopes).unwrap();
     let (generation, allowed) = watch::channel(0);
     let tls = identity.server(Some(&proxy.issuer)).unwrap();
-    let handshakes = Arc::new(Semaphore::new(8));
+    let handshakes = Capacity::new(8, 100);
     let proxy_for_server = proxy.clone();
     let gateway = tokio::spawn(async move {
         loop {
-            let (socket, _) = listener.accept().await.unwrap();
+            let (socket, peer) = listener.accept().await.unwrap();
             tokio::spawn(forward::serve(
                 socket,
+                peer,
                 tls.clone(),
                 proxy_for_server.clone(),
                 handshakes.clone(),

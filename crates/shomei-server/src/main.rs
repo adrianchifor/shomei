@@ -95,8 +95,8 @@ async fn main() -> Result<()> {
         None
     };
     let tcp_capacity = Capacity::new(config.limits.tcp_connections, config.limits.per_ip_percent);
-    let handshakes = config.limits.tls_handshakes;
-    let https_handshakes = Arc::new(Semaphore::new(handshakes));
+    let handshakes = || Capacity::new(config.limits.tls_handshakes, config.limits.per_ip_percent);
+    let (https_handshakes, tcp_handshakes) = (handshakes(), handshakes());
     let (app, state) = http::app(config, tcp.as_ref().map(|(_, gateway, _)| gateway.clone()))?;
     let https_capacity = state.connections.clone();
     let auth = state.auth.clone();
@@ -114,8 +114,7 @@ async fn main() -> Result<()> {
         result = serve(https, https_capacity, move |socket, peer| http::serve(socket, peer, https_tls.clone(), app.clone(), state.clone(), https_handshakes.clone())) => result?,
         result = async {
             let Some((listener, gateway, tls)) = tcp else { return future::pending().await };
-            let handshakes = Arc::new(Semaphore::new(handshakes));
-            serve(listener, tcp_capacity, move |socket, _| forward::serve(socket, tls.clone(), gateway.clone(), handshakes.clone(), generation.clone())).await
+            serve(listener, tcp_capacity, move |socket, peer| forward::serve(socket, peer, tls.clone(), gateway.clone(), tcp_handshakes.clone(), generation.clone())).await
         } => result?,
         result = tokio::signal::ctrl_c() => result?,
         _ = terminate.recv() => {},
@@ -236,8 +235,14 @@ fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
 }
 
 /// Completes a TLS handshake. A connection waits for its ClientHello without a
-/// handshake slot, so idle sockets cannot keep other clients from connecting.
-async fn accept_tls<IO>(io: IO, tls: &TlsAcceptor, handshakes: &Semaphore) -> Option<TlsStream<IO>>
+/// handshake slot, so idle sockets cannot keep other clients from connecting,
+/// and then needs a slot within its client's share of them.
+async fn accept_tls<IO>(
+    io: IO,
+    peer: IpAddr,
+    tls: &TlsAcceptor,
+    handshakes: &Capacity,
+) -> Option<TlsStream<IO>>
 where
     IO: AsyncRead + AsyncWrite + Unpin,
 {
@@ -249,7 +254,7 @@ where
     .ok()?
     .ok()?;
     timeout(HANDSHAKE_TIMEOUT, async {
-        let _permit = handshakes.acquire().await.ok()?;
+        let _slot = handshakes.acquire(peer).await?;
         hello.into_stream(tls.config().clone()).await.ok()
     })
     .await
@@ -282,9 +287,16 @@ struct Clients {
     held: Mutex<HashMap<IpAddr, usize>>,
 }
 
+// The share is released before the slot, so a freed slot never finds its
+// client still counted.
 pub struct Slot {
+    _share: Option<Share>,
     _slot: OwnedSemaphorePermit,
-    client: Option<(Arc<Clients>, IpAddr)>,
+}
+
+struct Share {
+    clients: Arc<Clients>,
+    client: IpAddr,
 }
 
 impl Capacity {
@@ -322,13 +334,31 @@ impl Capacity {
         self.claim(slot, client)
     }
 
+    /// Waits for a slot for `client`, or returns `None` at once when the
+    /// client already holds its share. The share is counted before waiting,
+    /// so a client over it never takes a place in the queue ahead of others.
+    pub async fn acquire(&self, client: IpAddr) -> Option<Slot> {
+        let share = self.share(client)?;
+        let slot = self.slots.clone().acquire_owned().await.ok()?;
+        Some(Slot {
+            _share: Some(share),
+            _slot: slot,
+        })
+    }
+
     fn claim(&self, slot: OwnedSemaphorePermit, client: Option<IpAddr>) -> Option<Slot> {
-        let Some(client) = client.map(client_key) else {
-            return Some(Slot {
-                _slot: slot,
-                client: None,
-            });
+        let share = match client {
+            Some(client) => Some(self.share(client)?),
+            None => None,
         };
+        Some(Slot {
+            _share: share,
+            _slot: slot,
+        })
+    }
+
+    fn share(&self, client: IpAddr) -> Option<Share> {
+        let client = client_key(client);
         let mut held = self
             .clients
             .held
@@ -339,9 +369,9 @@ impl Capacity {
             return None;
         }
         *count += 1;
-        Some(Slot {
-            _slot: slot,
-            client: Some((self.clients.clone(), client)),
+        Some(Share {
+            clients: self.clients.clone(),
+            client,
         })
     }
 
@@ -356,15 +386,17 @@ impl Capacity {
     }
 }
 
-impl Drop for Slot {
+impl Drop for Share {
     fn drop(&mut self) {
-        if let Some((clients, client)) = &self.client {
-            let mut held = clients.held.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(count) = held.get_mut(client) {
-                *count -= 1;
-                if *count == 0 {
-                    held.remove(client);
-                }
+        let mut held = self
+            .clients
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = held.get_mut(&self.client) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.client);
             }
         }
     }
@@ -430,6 +462,38 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_client_over_its_share_does_not_wait_for_a_slot() {
+        let capacity = Capacity::new(2, 50);
+        let ip = |ip: &str| ip.parse::<IpAddr>().unwrap();
+        let first = capacity.acquire(ip("192.0.2.1")).await.unwrap();
+        let _second = capacity.acquire(ip("192.0.2.2")).await.unwrap();
+        let mut waiting = Box::pin(capacity.acquire(ip("192.0.2.3")));
+        assert!(
+            timeout(Duration::from_millis(50), &mut waiting)
+                .await
+                .is_err()
+        );
+        let refused = timeout(Duration::from_secs(1), capacity.acquire(ip("192.0.2.3"))).await;
+        assert!(
+            matches!(refused, Ok(None)),
+            "a client over its share queued"
+        );
+        drop(first);
+        let third = waiting.await.unwrap();
+        let mut abandoned = Box::pin(capacity.acquire(ip("192.0.2.1")));
+        assert!(
+            timeout(Duration::from_millis(50), &mut abandoned)
+                .await
+                .is_err()
+        );
+        assert_eq!(capacity.clients(), 3);
+        drop(abandoned);
+        assert_eq!((capacity.clients(), capacity.available()), (2, 0));
+        drop(third);
+        assert_eq!((capacity.clients(), capacity.available()), (1, 1));
+    }
 
     #[test]
     fn a_client_address_holds_at_most_its_share() {

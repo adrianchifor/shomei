@@ -86,7 +86,7 @@ async fn http_load(identity: &Identity, roots: RootCertStore, dir: &std::path::P
             ..Default::default()
         },
     };
-    let handshakes = Arc::new(Semaphore::new(config.limits.tls_handshakes));
+    let handshakes = Capacity::new(config.limits.tls_handshakes, config.limits.per_ip_percent);
     let state = super::state(config, None).unwrap();
     let router = routes(state.clone());
     let gateway_state = state.clone();
@@ -208,15 +208,16 @@ async fn tcp_load(identity: &Identity, roots: RootCertStore) {
         .unwrap(),
     );
     let issuer_proxy = proxy.clone();
-    let handshakes = Arc::new(Semaphore::new(512));
+    let handshakes = Capacity::new(512, 100);
     let (_generation, allowed) = tokio::sync::watch::channel(0);
     let tls = identity.server(Some(&proxy.issuer)).unwrap();
     let gateway = tokio::spawn(crate::serve(
         listener,
         Capacity::new(4096, 100),
-        move |socket, _| {
+        move |socket, peer| {
             forward::serve(
                 socket,
+                peer,
                 tls.clone(),
                 proxy.clone(),
                 handshakes.clone(),
