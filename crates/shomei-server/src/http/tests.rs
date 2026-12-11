@@ -556,7 +556,8 @@ async fn selective_paths_require_fresh_approval_and_other_paths_are_public() {
     }
     for (path, cache) in [
         ("/_shomei/approval.js", "no-cache"),
-        ("/_shomei/seal.png", "max-age=86400"),
+        ("/_shomei/seal.png", "no-cache"),
+        ("/_shomei/geist.woff2", "max-age=86400"),
     ] {
         let fresh = send(&router, request(path).body(Body::empty()).unwrap()).await;
         assert_eq!(fresh.status(), StatusCode::OK);
@@ -609,6 +610,32 @@ async fn selective_paths_require_fresh_approval_and_other_paths_are_public() {
     assert_eq!(worker.status(), StatusCode::FORBIDDEN);
     let script = send(&router, request("/sw.js").body(Body::empty()).unwrap()).await;
     assert_eq!(script.status(), StatusCode::OK);
+    for path in ["/_shomei/webauthn.js", "/_shomei/approval-popup"] {
+        let worker = request(path).header("service-worker", "script");
+        let worker = send(&router, worker.body(Body::empty()).unwrap()).await;
+        assert_eq!(worker.status(), StatusCode::FORBIDDEN, "{path}");
+        assert!(
+            worker
+                .headers()
+                .contains_key(header::CONTENT_SECURITY_POLICY)
+        );
+    }
+    for path in ["/_shomei", "/_shomei/", "/_shomei//x", "/_shomei/login/"] {
+        let response = send(
+            &router,
+            request(path)
+                .header(COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert!(
+            response
+                .headers()
+                .contains_key(header::CONTENT_SECURITY_POLICY)
+        );
+    }
     let login = send(
         &router,
         request("/_shomei/login").body(Body::empty()).unwrap(),
@@ -1129,6 +1156,9 @@ async fn routes_sites_by_authority_and_keeps_their_approvals_separate() {
     let worker = hosted(public_host, "/sw.js").header("service-worker", "script");
     let worker = send(&router, worker.body(Body::empty()).unwrap()).await;
     assert_eq!(worker.status(), StatusCode::OK);
+    let worker = hosted(public_host, "/_shomei/approval.js").header("service-worker", "script");
+    let worker = send(&router, worker.body(Body::empty()).unwrap()).await;
+    assert_eq!(worker.status(), StatusCode::FORBIDDEN);
     let resp = send(
         &router,
         hosted(public_host, payload).body(Body::empty()).unwrap(),

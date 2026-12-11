@@ -387,8 +387,10 @@ fn routes(state: Arc<App>) -> Router {
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(DefaultBodyLimit::max(32 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), protect_auth));
+    // Unlike `nest`, `nest_service` also routes `/_shomei/` here, so that the
+    // upstream never answers a path under the prefix.
     Router::new()
-        .nest(PREFIX, reserved)
+        .nest_service(PREFIX, reserved.with_state(state.clone()))
         .fallback(reverse)
         .layer(middleware::from_fn_with_state(state.clone(), check_host))
         .with_state(state)
@@ -659,7 +661,15 @@ async fn protect_auth(State(app): State<Arc<App>>, request: Request, next: Next)
         let alias_write = !read && wire.as_ref() != Some(&app.canonical);
         !wrong_origin && !alias_write
     };
-    let mut response = if !authorized_origin {
+    // A service worker registered from one of these scripts would control the
+    // sign-in and approval pages. A page cannot drop this header.
+    let mut response = if request.headers().contains_key("service-worker") {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            "service workers are not allowed on the gateway origin",
+        )
+        .into_response()
+    } else if !authorized_origin {
         ApiError(StatusCode::FORBIDDEN, "origin mismatch").into_response()
     } else {
         timeout(Duration::from_secs(10), next.run(request))
@@ -914,7 +924,7 @@ async fn seal(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         &app.ui,
         &headers,
         "image/png",
-        KEEP_FOR_A_DAY,
+        REVALIDATE,
         app.ui.logo.clone(),
     )
 }
