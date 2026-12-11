@@ -1,5 +1,7 @@
 # The base images and actions are pinned by digest, so nothing updates them
-# unless a pull request does. Cargo dependencies are pinned on purpose and
+# unless a pull request does. Dependabot does not see the QEMU and BuildKit
+# images that release.yml passes to the Docker setup actions, so those are
+# pinned and updated by hand. Cargo dependencies are pinned on purpose and
 # are left to manual review.
 version: 2
 updates:
