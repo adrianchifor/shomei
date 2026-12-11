@@ -317,6 +317,150 @@ async fn http_forward_requires_signed_approvals_or_scoped_sessions() {
 }
 
 #[tokio::test]
+async fn forward_scopes_never_reach_a_reverse_upstream() {
+    let reverse = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let reverse_port = reverse.local_addr().unwrap().port();
+    let other_port = other.local_addr().unwrap().port();
+    let addr = listener.local_addr().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config = format!(
+        r#"
+        origin = "https://localhost:8443"
+        tls_cert = "unused"
+        tls_key = "unused"
+        state_dir = {:?}
+        identities_file = {:?}
+        http_upstream = "http://localhost:{reverse_port}"
+        protected_paths = ["/api/deploy"]
+        forwarding = true
+
+        [scopes.web]
+        allow_all = true
+        https_ports = [{reverse_port}, {other_port}]
+    "#,
+        dir.path(),
+        dir.path().join("identities"),
+    );
+    let config_file = dir.path().join("shomei.toml");
+    std::fs::write(&config_file, config).unwrap();
+    let mut config = Config::load(&config_file).unwrap();
+    let (auth, signer) = test_auth(
+        &config.origin,
+        &config.state_dir,
+        &config.identities_file,
+        &config.limits,
+        false,
+    );
+    let gateway = Arc::new(
+        forward::Gateway::new(
+            std::mem::take(&mut config.tcp),
+            std::mem::take(&mut config.scopes),
+            16,
+        )
+        .unwrap(),
+    );
+    let state = state_with_auth(config, auth, Some(gateway)).unwrap();
+    let router = routes(state.clone());
+    let servers = [(reverse, "reverse"), (other, "other")].map(|(listener, name)| {
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().fallback(move || async move { name }),
+            )
+            .await
+            .unwrap();
+        })
+    });
+    let reversed = send(&router, request("/").body(Body::empty()).unwrap()).await;
+    assert_eq!(
+        reversed.into_body().collect().await.unwrap().to_bytes(),
+        "reverse"
+    );
+
+    let (identity, roots) = server_fixture();
+    let tls = identity.http1_server().unwrap();
+    let proxy = tokio::spawn({
+        let router = router.clone();
+        async move {
+            let (socket, peer) = listener.accept().await.unwrap();
+            super::serve(
+                socket,
+                peer,
+                tls,
+                router,
+                state,
+                Arc::new(Semaphore::new(16)),
+            )
+            .await;
+        }
+    });
+    let tls = TlsConnector::from(Arc::new(
+        rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ));
+    let socket = tls
+        .connect(
+            ServerName::try_from("localhost").unwrap(),
+            TcpStream::connect(addr).await.unwrap(),
+        )
+        .await
+        .unwrap();
+    let (mut client, connection) = hyper::client::conn::http1::handshake(TokioIo::new(socket))
+        .await
+        .unwrap();
+    tokio::spawn(connection.with_upgrades());
+    let start = send(
+        &router,
+        post_json(
+            "/_shomei/api/auth/start",
+            json!({ "http_destination": format!("http://127.0.0.1:{other_port}/") }),
+        ),
+    )
+    .await;
+    assert_eq!(start.status(), StatusCode::OK);
+    let answer = signed_answer(&signer, &json_body(start).await, 1);
+    let issued = send(&router, post_json("/_shomei/api/auth/finish", answer)).await;
+    assert_eq!(issued.status(), StatusCode::OK);
+    let authorization = format!(
+        "Shomei-Session {}",
+        json_body(issued).await["proxy_session"].as_str().unwrap()
+    );
+    let get = |port: u16| {
+        hyper::Request::get(format!("http://127.0.0.1:{port}/"))
+            .header(PROXY_AUTHORIZATION, &authorization)
+            .body(Empty::<Bytes>::new())
+            .unwrap()
+    };
+    let connect = |port: u16| {
+        hyper::Request::builder()
+            .method(Method::CONNECT)
+            .uri(format!("127.0.0.1:{port}"))
+            .header(HOST, format!("127.0.0.1:{port}"))
+            .header(PROXY_AUTHORIZATION, &authorization)
+            .body(Empty::<Bytes>::new())
+            .unwrap()
+    };
+    let refused = client.send_request(get(reverse_port)).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let refused = client.send_request(connect(reverse_port)).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let forwarded = client.send_request(get(other_port)).await.unwrap();
+    assert_eq!(
+        forwarded.into_body().collect().await.unwrap().to_bytes(),
+        "other"
+    );
+    let tunneled = client.send_request(connect(other_port)).await.unwrap();
+    assert_eq!(tunneled.status(), StatusCode::OK);
+    proxy.abort();
+    for server in servers {
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn selective_paths_require_fresh_approval_and_other_paths_are_public() {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dir = tempfile::tempdir().unwrap();

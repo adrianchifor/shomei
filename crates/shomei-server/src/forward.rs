@@ -4,7 +4,7 @@ use std::{
     convert::Infallible,
     future::Future,
     net::IpAddr,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{Arc, Mutex, OnceLock, atomic::AtomicU64},
     time::Duration,
 };
 
@@ -39,6 +39,7 @@ use crate::{
 };
 
 pub const FIXED_TCP_GRANT: usize = usize::MAX;
+const REVERSE_LOOKUP_TTL: Duration = Duration::from_secs(10);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -142,7 +143,39 @@ pub struct Gateway {
     scope_names: Vec<String>,
     tcp_targets: HashMap<Endpoint, usize>,
     tcp_upstreams: Vec<Endpoint>,
+    reverse_upstreams: OnceLock<Vec<ReverseUpstream>>,
     pub(crate) requests: Capacity,
+}
+
+/// A reverse HTTP upstream. The gateway checks approvals and sets identity
+/// headers on the way to it, so a forward scope must not reach it directly.
+struct ReverseUpstream {
+    endpoint: Endpoint,
+    resolved: Mutex<(Instant, Vec<IpAddr>)>,
+}
+
+impl ReverseUpstream {
+    async fn addresses(&self) -> Vec<IpAddr> {
+        if let Ok(ip) = self.endpoint.host.parse::<IpAddr>() {
+            return vec![ip.to_canonical()];
+        }
+        let (expiry, cached) = self.resolved.lock().unwrap().clone();
+        if expiry > Instant::now() {
+            return cached;
+        }
+        // A name that does not resolve cannot be dialled under it either.
+        let addresses: Vec<_> = resolve(self.endpoint.host.clone(), self.endpoint.port)
+            .await
+            .map(|addresses| {
+                addresses
+                    .iter()
+                    .map(|address| address.ip().to_canonical())
+                    .collect()
+            })
+            .unwrap_or_default();
+        *self.resolved.lock().unwrap() = (Instant::now() + REVERSE_LOOKUP_TTL, addresses.clone());
+        addresses
+    }
 }
 
 impl Gateway {
@@ -155,6 +188,7 @@ impl Gateway {
             scope_names,
             tcp_targets: HashMap::new(),
             tcp_upstreams: Vec::new(),
+            reverse_upstreams: OnceLock::new(),
             requests: Capacity::new(requests, 100),
         })
     }
@@ -188,6 +222,22 @@ impl Gateway {
         self.tcp_upstreams
             .get(id.checked_sub(self.scope_names.len())?)
     }
+
+    /// Records the reverse HTTP upstreams, which no forward scope may reach.
+    pub fn set_reverse_upstreams(&self, upstreams: Vec<Endpoint>) {
+        let upstreams = upstreams
+            .into_iter()
+            .map(|endpoint| ReverseUpstream {
+                endpoint,
+                resolved: Mutex::new((Instant::now(), Vec::new())),
+            })
+            .collect();
+        let _ = self.reverse_upstreams.set(upstreams);
+    }
+
+    fn reverse_upstreams(&self) -> &[ReverseUpstream] {
+        self.reverse_upstreams.get().map_or(&[], Vec::as_slice)
+    }
 }
 
 fn https_ports() -> Vec<u16> {
@@ -219,7 +269,12 @@ impl Scope {
             })
     }
 
-    async fn dial(&self, host: &str, port: u16) -> Result<TcpStream, StatusCode> {
+    async fn dial(
+        &self,
+        host: &str,
+        port: u16,
+        reverse: &[ReverseUpstream],
+    ) -> Result<TcpStream, StatusCode> {
         if !(self.allow_all || self.ports.contains(&port) && self.allows_host(host)) {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -229,7 +284,7 @@ impl Scope {
             Cow::Borrowed(host)
         };
         timeout(Duration::from_secs(5), async {
-            let addresses: Vec<_> = resolve(query.into_owned(), port)
+            let mut addresses: Vec<_> = resolve(query.into_owned(), port)
                 .await
                 .map_err(|_| StatusCode::BAD_GATEWAY)?
                 .into_iter()
@@ -241,6 +296,16 @@ impl Scope {
                             .any(|network| network.contains(address.ip()))
                 })
                 .collect();
+            // The unspecified address connects to this host, whichever
+            // address an upstream there listens on.
+            addresses.retain(|address| !address.ip().to_canonical().is_unspecified());
+            for upstream in reverse
+                .iter()
+                .filter(|upstream| upstream.endpoint.port == port)
+            {
+                let blocked = upstream.addresses().await;
+                addresses.retain(|address| !blocked.contains(&address.ip().to_canonical()));
+            }
             if addresses.is_empty() {
                 return Err(StatusCode::FORBIDDEN);
             }
@@ -289,7 +354,7 @@ mod tests {
         assert!(scope.allows_http_port(port, false));
         assert!(scope.allows_http_port(443, true));
         assert!(!scope.allows_http_port(22, true));
-        assert!(scope.dial("127.0.0.1", port).await.is_ok());
+        assert!(scope.dial("127.0.0.1", port, &[]).await.is_ok());
 
         for invalid in [
             "[all]",
@@ -308,16 +373,16 @@ mod tests {
             toml::from_str(&format!("cidrs = [\"{cidr}\"]\nports = [{port}]")).unwrap()
         };
         let inside = scope("127.0.0.0/8");
-        assert!(inside.dial("127.0.0.1", port).await.is_ok());
-        assert!(inside.dial("localhost", port).await.is_ok());
+        assert!(inside.dial("127.0.0.1", port, &[]).await.is_ok());
+        assert!(inside.dial("localhost", port, &[]).await.is_ok());
         assert_eq!(
-            inside.dial("127.0.0.1", port + 1).await.unwrap_err(),
+            inside.dial("127.0.0.1", port + 1, &[]).await.unwrap_err(),
             StatusCode::FORBIDDEN
         );
         let outside = scope("10.0.0.0/8");
         for host in ["127.0.0.1", "localhost"] {
             assert_eq!(
-                outside.dial(host, port).await.unwrap_err(),
+                outside.dial(host, port, &[]).await.unwrap_err(),
                 StatusCode::FORBIDDEN
             );
         }
@@ -332,6 +397,56 @@ mod tests {
                 .iter()
                 .all(|address| address.ip().is_loopback() && address.port() == port)
         );
+    }
+
+    #[tokio::test]
+    async fn never_dials_a_reverse_upstream() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = upstream.local_addr().unwrap().port();
+        let other_port = other.local_addr().unwrap().port();
+        let scopes = || {
+            toml::from_str(&format!(
+                r#"
+                [all]
+                allow_all = true
+                [listed]
+                cidrs = ["127.0.0.0/8"]
+                ports = [{port}, {other_port}]
+            "#
+            ))
+            .unwrap()
+        };
+        for name in ["localhost", "127.0.0.1", "::ffff:127.0.0.1"] {
+            let gateway = Gateway::new(TcpConfig::default(), scopes(), 1).unwrap();
+            gateway.set_reverse_upstreams(vec![Endpoint {
+                host: name.into(),
+                port,
+            }]);
+            let reverse = gateway.reverse_upstreams();
+            for scope in gateway.scopes.values() {
+                assert_eq!(
+                    scope.dial("127.0.0.1", port, reverse).await.unwrap_err(),
+                    StatusCode::FORBIDDEN
+                );
+                if name == "localhost" {
+                    assert_eq!(
+                        scope.dial("localhost", port, reverse).await.unwrap_err(),
+                        StatusCode::FORBIDDEN
+                    );
+                }
+                assert!(scope.dial("127.0.0.1", other_port, reverse).await.is_ok());
+            }
+            for unspecified in ["0.0.0.0", "::", "::ffff:0.0.0.0"] {
+                assert_eq!(
+                    gateway.scopes["all"]
+                        .dial(unspecified, port, reverse)
+                        .await
+                        .unwrap_err(),
+                    StatusCode::FORBIDDEN
+                );
+            }
+        }
     }
 
     #[test]
@@ -607,7 +722,7 @@ async fn proxy(
             }
             (None, None) => {
                 gateway.scopes[gateway.scope_name(scope).ok_or(StatusCode::FORBIDDEN)?]
-                    .dial(&host, port)
+                    .dial(&host, port, gateway.reverse_upstreams())
                     .await?
             }
             _ => return Err(StatusCode::FORBIDDEN),
@@ -620,7 +735,7 @@ async fn proxy(
         if !rules.allows_http_port(port, connect) {
             return Err(StatusCode::FORBIDDEN);
         }
-        rules.dial(&host, port).await?
+        rules.dial(&host, port, gateway.reverse_upstreams()).await?
     };
     if connect {
         let tunnel = crate::http::stall::Stalls::tunnel(&request);

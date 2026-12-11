@@ -93,7 +93,8 @@ forwarding = false
 # https_ports = [443]
 
 # Alternative to the scope above. Let the gateway's network policy limit destinations.
-# HTTPS tunnels still check https_ports, which defaults to [443].
+# HTTPS tunnels still check https_ports, which defaults to [443]. No scope reaches the address
+# and port of an HTTP upstream above. One reachable at another address or port is not covered.
 # [scopes.unrestricted]
 # allow_all = true
 
