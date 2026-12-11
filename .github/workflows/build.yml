@@ -1,10 +1,9 @@
 name: Build main
 
-# Tests each commit on main and saves the compiled dependencies for the release
-# workflow. A cache saved by a tag run is readable from that tag alone, while
-# one saved from the default branch is readable from every tag. Keep the
-# runners, toolchain, cache key and cargo commands in step with release.yml,
-# or tag builds compile from scratch.
+# Tests each commit on main and caches the compiled dependencies for the next
+# run on main. A cache saved from the default branch is readable from every
+# tag, and the release workflow restores none of these, so what runs here does
+# not reach a release build.
 on:
   push:
     branches: [main]
@@ -68,9 +67,9 @@ jobs:
           cargo "+$RUST_TOOLCHAIN" test --release --locked --workspace --target "$TARGET" "${TEST_PROFILE[@]}"
           cargo "+$RUST_TOOLCHAIN" build --release --locked --workspace --target "$TARGET"
 
-  # Saves the dependencies that the release workflow's crates job compiles when
-  # it verifies the SDK packages. That build uses the dev profile and resolves
-  # dependencies without Cargo.lock, so it shares nothing with the job above.
+  # Verifies the SDK packages as the release workflow's crates job does. That
+  # build uses the dev profile and resolves dependencies without Cargo.lock, so
+  # its cache shares nothing with the job above.
   package:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
