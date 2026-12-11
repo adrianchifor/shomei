@@ -43,30 +43,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # Release jobs restore no cache. Code running in any job on main can save
+      # cache entries that a tag run reads, so the tools come from apt and the
+      # dependencies are downloaded and checked against Cargo.lock.
       - name: Install Linux tools
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-tools
+        with:
+          restore: false
       - name: Install Rust
         env:
           TARGET: ${{ matrix.target }}
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
-      # Restores what build.yml saved on main and saves nothing: a cache saved
-      # by a tag run is readable from that tag alone.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: release-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            release-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-
       # Tests and release binaries compile the workspace crates differently,
       # since tests turn on shomei-core's testing feature, and share only the
-      # dependencies. SHOMEI_VERSION stays unset for the tests, as on main, so
-      # the cached test binaries are reused when the tag points at the commit
-      # that main last built. Both steps share one job because a second macOS
-      # job per tag can wait minutes for a runner.
+      # dependencies, which the tests compile first and the build reuses. Both
+      # steps share one job because a second macOS job per tag can wait
+      # minutes for a runner.
       - name: Test
         env:
           TARGET: ${{ matrix.target }}
@@ -260,22 +253,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # Restores no cache, like the build job.
       - name: Install Linux tools
         uses: ./.github/actions/linux-tools
+        with:
+          restore: false
       - name: Install Rust
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-      # Restores what the package job in build.yml saved on main. It runs before
-      # the version is set below, so the manifest hash matches the one on main.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: package-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('**/Cargo.toml') }}-${{ github.sha }}
-          restore-keys: |
-            package-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('**/Cargo.toml') }}-
-            package-${{ env.RUST_TOOLCHAIN }}-
       - name: Set the crate versions
         id: versions
         env:

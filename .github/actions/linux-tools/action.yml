@@ -5,6 +5,9 @@ inputs:
   save:
     description: Save the downloaded packages. Set it on the default branch only, because a cache saved from a tag is readable from that tag alone.
     default: 'false'
+  restore:
+    description: Install from cached packages when there are any. Set it to false to install from apt alone, where nothing installed may come from a cache.
+    default: 'true'
 
 runs:
   using: composite
@@ -20,6 +23,7 @@ runs:
         echo "packages=$PACKAGES" >> "$GITHUB_OUTPUT"
         echo "key=apt-${ImageOS:-linux}-$(uname -m)-${ImageVersion:-unknown}-$(sha256sum <<< "$PACKAGES" | cut -c1-16)" >> "$GITHUB_OUTPUT"
     - id: restore
+      if: inputs.restore == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ~/.cache/shomei-apt
@@ -27,9 +31,10 @@ runs:
     - shell: bash
       env:
         PACKAGES: ${{ steps.key.outputs.packages }}
+        RESTORE: ${{ inputs.restore }}
       run: |
         dir="$HOME/.cache/shomei-apt"
-        if compgen -G "$dir/*.deb" > /dev/null && sudo dpkg -i "$dir"/*.deb; then
+        if [[ "$RESTORE" == true ]] && compgen -G "$dir/*.deb" > /dev/null && sudo dpkg -i "$dir"/*.deb; then
           echo "Installed from cached packages"
           exit 0
         fi
