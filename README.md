@@ -61,6 +61,8 @@ Stop the demo with `docker compose -f compose.ssh.yaml down`.
 
 Save the example configuration as `local/config/shomei.toml`, set your origin and upstreams, and create a writable `local/state`. Save the Compose file alongside `local/` and run `docker compose up -d` to start `ghcr.io/adrianchifor/shomei:latest`. The image runs the gateway binary, `shomei-server`, and also includes the `shomei` CLI. To run the gateway without Docker, install `shomei-server` with `install-server.sh` and start it with `shomei-server path/to/shomei.toml`. Keep upstream listeners private. Use absolute paths in the configuration, because relative paths resolve against the gateway's working directory. [Compose file](compose.yaml) · [Example configuration](shomei.example.toml) · [Gateway installer](install-server.sh)
 
+A gateway run without Docker raises its soft limit on open files to the hard limit at startup. The default `[limits]` can use 12544 open files, or 41216 with forwarding, and the gateway prints a warning at startup when its limit is lower. Raise a service manager's hard limit to match, such as `LimitNOFILE=12544` in a systemd unit, or lower `[limits]`.
+
 | Setting | Purpose |
 | --- | --- |
 | `origin` | Public HTTPS origin, including a nondefault port. Enroll keys for this origin. |

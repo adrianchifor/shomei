@@ -3002,6 +3002,7 @@ dependencies = [
  "percent-encoding",
  "rcgen",
  "ring",
+ "rustix",
  "rustls",
  "serde",
  "serde_cbor_2",

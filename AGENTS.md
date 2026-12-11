@@ -32,7 +32,7 @@ Shomei ships as two binaries. `shomei-server` is the gateway. `shomei` is the CL
    - For forward-only, keep the HTTPS authorization listener and remove the reverse upstream settings.
    - Use absolute paths, because relative paths resolve against the gateway's working directory.
    - On Linux, `host.docker.internal` is the Docker bridge address, so bind a host upstream to that address and not to `0.0.0.0`.
-5. On the gateway host, place the TLS files and the public allowlist from enrollment under `local/config`, and create `local/state`. Set `SHOMEI_UID` and `SHOMEI_GID` to a user that can read the config and write state. Run `docker compose up -d` after the files are in place. The supplied Compose file publishes listeners on loopback. For a native deployment, set the file paths and run `shomei-server path/to/shomei.toml`.
+5. On the gateway host, place the TLS files and the public allowlist from enrollment under `local/config`, and create `local/state`. Set `SHOMEI_UID` and `SHOMEI_GID` to a user that can read the config and write state. Run `docker compose up -d` after the files are in place. The supplied Compose file publishes listeners on loopback. For a native deployment, set the file paths and run `shomei-server path/to/shomei.toml`. A native gateway raises its soft limit on open files to the hard limit at startup, and prints a warning when that is below what `[limits]` can use: 12544 open files by default, or 41216 with forwarding. Under systemd, raise a lower hard limit with `LimitNOFILE=`.
 
 ### Enroll a key
 
