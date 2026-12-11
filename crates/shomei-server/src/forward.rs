@@ -464,8 +464,12 @@ pub async fn serve(
     if gateway.scope_name(scope).is_none() && gateway.tcp_upstream(scope).is_none() {
         return;
     }
+    let (tunnels, open) = watch::channel(());
     let handler_approval = approval.clone();
-    let service = service_fn(move |request| {
+    let service = service_fn(move |mut request: hyper::Request<Incoming>| {
+        request.extensions_mut().insert(HoldsConnection {
+            _open: open.clone(),
+        });
         let gateway = gateway.clone();
         let approval = handler_approval.clone();
         async move {
@@ -480,6 +484,15 @@ pub async fn serve(
                 .with_upgrades(),
         )
         .await;
+    // The connection ends when a CONNECT upgrades it. Return only when its
+    // tunnel closes, so the tunnel keeps the connection's slot and share.
+    tunnels.closed().await;
+}
+
+/// Kept by a tunnel on the mTLS listener for as long as it runs.
+#[derive(Clone)]
+struct HoldsConnection {
+    _open: watch::Receiver<()>,
 }
 
 pub async fn proxy_http(
@@ -624,9 +637,10 @@ async fn proxy(
     };
     if connect {
         let tunnel = crate::http::stall::Stalls::tunnel(&request);
+        let connection = request.extensions_mut().remove::<HoldsConnection>();
         let upgrade = hyper::upgrade::on(&mut request);
         tokio::spawn(approval.until_revoked(async move {
-            let _held = (permit, tunnel);
+            let _held = (permit, tunnel, connection);
             if let Ok(stream) = upgrade.await {
                 let _ = copy_both(&mut TokioIo::new(stream), &mut socket).await;
             }

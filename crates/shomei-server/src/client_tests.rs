@@ -27,6 +27,100 @@ use crate::{
 };
 
 #[tokio::test]
+async fn mtls_tunnels_keep_their_connection_slot_until_they_close() {
+    let (identity, roots) = server_fixture();
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = backend.local_addr().unwrap();
+    let proxy = Arc::new(
+        forward::Gateway::new(
+            Default::default(),
+            toml::from_str(&format!(
+                r#"
+        [fleet]
+        cidrs = ["127.0.0.1/32"]
+        ports = [{}]
+    "#,
+                backend_addr.port()
+            ))
+            .unwrap(),
+            4,
+        )
+        .unwrap(),
+    );
+    let backend = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = backend.accept().await.unwrap();
+            tokio::spawn(async move {
+                let _ = socket.read(&mut [0]).await;
+            });
+        }
+    });
+    let listener = crate::listen("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let capacity = crate::Capacity::new(8, 25);
+    let tls = identity.server(Some(&proxy.issuer)).unwrap();
+    let handshakes = Arc::new(Semaphore::new(8));
+    let (_generation, allowed) = watch::channel(0);
+    let gateway = proxy.clone();
+    let server = tokio::spawn(crate::serve(
+        listener,
+        capacity.clone(),
+        move |socket, _| {
+            forward::serve(
+                socket,
+                tls.clone(),
+                gateway.clone(),
+                handshakes.clone(),
+                allowed.clone(),
+            )
+        },
+    ));
+    let key = KeyPair::generate_for(&PKCS_ML_DSA_65).unwrap();
+    let csr = CertificateParams::default()
+        .serialize_request(&key)
+        .unwrap()
+        .pem()
+        .unwrap();
+    let issued = proxy
+        .issuer
+        .issue(&csr_key(&csr).unwrap(), 30, 0, 0)
+        .unwrap();
+    let tunnel = Credentials::from_parts(
+        https_origin("https://localhost:8443").unwrap(),
+        format!("localhost:{}", addr.port()),
+        issued.expires_at,
+        false,
+        issued.certificate_pem,
+        key.serialize_pem().into(),
+    )
+    .tunnel(roots)
+    .unwrap();
+    let target = destination(&backend_addr.to_string()).unwrap();
+
+    let first = tunnel.open(target.clone()).await.unwrap();
+    let second = tunnel.open(target.clone()).await.unwrap();
+    assert!(tunnel.open(target.clone()).await.is_err());
+    // Two held by tunnels, and one taken by the loop waiting to accept.
+    assert_eq!((capacity.clients(), capacity.available()), (1, 5));
+    assert_eq!(proxy.requests.available(), 2);
+
+    drop(first);
+    timeout(Duration::from_secs(2), async {
+        while capacity.available() < 6 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a closed tunnel frees its connection slot");
+    let third = tunnel.open(target).await.unwrap();
+    assert_eq!((capacity.clients(), capacity.available()), (1, 5));
+    assert_eq!(proxy.requests.available(), 2);
+    drop((second, third));
+    server.abort();
+    backend.abort();
+}
+
+#[tokio::test]
 async fn fixed_named_and_scoped_tcp_share_an_mtls_listener() {
     let (identity, roots) = server_fixture();
     let https = TcpListener::bind("127.0.0.1:0").await.unwrap();

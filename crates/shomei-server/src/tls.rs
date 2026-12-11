@@ -29,6 +29,7 @@ use x509_parser::{
 
 const CLIENT_NAME: &str = "Shomei TCP Client ";
 const ID_ML_DSA_65: Oid<'static> = oid!(2.16.840.1.101.3.4.3.18);
+const ML_DSA_65_PUBLIC_KEY_BYTES: usize = 1952;
 
 /// An ML-DSA-65 public key whose owner proved possession of the private key.
 pub struct ClientKey(Vec<u8>);
@@ -177,6 +178,12 @@ pub fn csr_key(pem: &str) -> Result<ClientKey> {
         "CSR must use ML-DSA-65; upgrade the shomei CLI if it sent another algorithm"
     );
     let key = info.subject_pki.subject_public_key.data.as_ref();
+    // The verifier also takes a key wrapped in its own SubjectPublicKeyInfo,
+    // which the certificate would then carry in place of the key.
+    ensure!(
+        key.len() == ML_DSA_65_PUBLIC_KEY_BYTES,
+        "CSR public key is not a raw ML-DSA-65 key"
+    );
     UnparsedPublicKey::new(&ML_DSA_65, key)
         .verify(info.raw, request.signature_value.data.as_ref())
         .map_err(|_| anyhow::anyhow!("invalid CSR signature"))?;

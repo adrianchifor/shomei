@@ -1,4 +1,4 @@
-use rcgen::{PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_44, generate_simple_self_signed};
+use rcgen::{PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_44, SigningKey, generate_simple_self_signed};
 use rustls::{
     ClientConfig,
     pki_types::{PrivatePkcs8KeyDer, ServerName},
@@ -93,6 +93,7 @@ async fn tcp_requires_the_issued_client_key_and_closes_at_expiry() {
         base64::Engine::encode(&base64::engine::general_purpose::STANDARD, forged)
     );
     assert!(csr_key(&forged).is_err());
+    assert!(csr_key(&wrapped_key_csr(&client_key)).is_err());
     let granted = issuing_proxy
         .issuer
         .issue(&key, 3, 0, FIXED_TCP_GRANT)
@@ -216,4 +217,34 @@ async fn handshakes_prefer_hybrid_post_quantum_key_exchange() {
         assert_eq!(group.name(), expected);
     }
     server.await.unwrap();
+}
+
+/// A request whose public key field holds a whole SubjectPublicKeyInfo where
+/// the raw key belongs, signed by that key.
+fn wrapped_key_csr(key: &KeyPair) -> String {
+    fn der(tag: u8, body: &[u8]) -> Vec<u8> {
+        let length = (body.len() as u16).to_be_bytes();
+        [&[tag, 0x82][..], &length, body].concat()
+    }
+    let bits = |body: &[u8]| der(0x03, &[&[0][..], body].concat());
+    let ml_dsa_65 = der(
+        0x30,
+        &[
+            0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12,
+        ],
+    );
+    let wrapped = der(
+        0x30,
+        &[ml_dsa_65.clone(), bits(&key.subject_public_key_info())].concat(),
+    );
+    let info = der(
+        0x30,
+        &[&[0x02, 0x01, 0x00, 0x30, 0x00][..], &wrapped, &[0xa0, 0x00]].concat(),
+    );
+    let signature = bits(&key.sign(&info).unwrap());
+    let request = der(0x30, &[info, ml_dsa_65, signature].concat());
+    format!(
+        "-----BEGIN CERTIFICATE REQUEST-----\n{}\n-----END CERTIFICATE REQUEST-----\n",
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, request)
+    )
 }
