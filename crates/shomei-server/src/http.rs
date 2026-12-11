@@ -24,7 +24,7 @@ use axum::{
         uri::Authority,
     },
     middleware::{self, Next},
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{AppendHeaders, Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -41,6 +41,7 @@ use hyper_util::{
     server::conn::auto,
     service::TowerToHyperService,
 };
+use ring::{digest, rand::SystemRandom};
 use serde::Deserialize;
 use tokio::{net::TcpStream, sync::Semaphore, time::timeout};
 use tokio_rustls::TlsAcceptor;
@@ -102,6 +103,7 @@ struct RequestHost(Endpoint);
 struct LoginTicket {
     host: Endpoint,
     next: String,
+    state: String,
     generation: u64,
     user: User,
     deadline: Instant,
@@ -670,19 +672,56 @@ async fn protect_auth(State(app): State<Arc<App>>, request: Request, next: Next)
 struct BrowserQuery {
     app: Option<String>,
     next: Option<String>,
+    state: Option<String>,
 }
 
+/// Holds a secret that ties a sign-in to the browser that began it, on the
+/// site's own host. A port suffix keeps sites on one hostname apart.
+const LOGIN_COOKIE: &str = "__Host-shomei-login";
+
 impl App {
-    fn browser_login_url(&self, host: &Endpoint, next: Option<&str>) -> String {
+    /// Sends a browser to the login page for the site at `host`. Only this
+    /// browser holds the cookie whose hash the page carries as its state, so
+    /// only it can complete the sign-in.
+    fn browser_login(&self, host: &Endpoint, next: Option<&str>) -> Response {
+        let Ok(secret) = ring::rand::generate::<[u8; 32]>(&SystemRandom::new()) else {
+            return ApiError::internal("random generation failed").into_response();
+        };
+        let secret = URL_SAFE_NO_PAD.encode(secret.expose());
         let mut query = url::form_urlencoded::Serializer::new(String::new());
-        if *host != self.canonical {
-            query.append_pair("app", &host.to_string());
-        }
+        query.append_pair("app", &host.to_string());
         if let Some(next) = next {
             query.append_pair("next", next);
         }
-        format!("{}{PREFIX}/login?{}", self.origin, query.finish())
+        query.append_pair("state", &login_state(&secret));
+        let cookie = format!(
+            "{LOGIN_COOKIE}-{}={secret}; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Lax",
+            host.port
+        );
+        let login = format!("{}{PREFIX}/login?{}", self.origin, query.finish());
+        ([(SET_COOKIE, cookie)], Redirect::to(&login)).into_response()
     }
+}
+
+fn login_state(secret: &str) -> String {
+    URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, secret.as_bytes()))
+}
+
+/// The state that the request's login cookie for `host` proves, if it
+/// carries exactly one.
+fn login_proof(headers: &HeaderMap, host: &Endpoint) -> Option<String> {
+    let name = format!("{LOGIN_COOKIE}-{}", host.port);
+    let mut secrets = headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .flat_map(|line| line.split(';'))
+        .filter_map(|pair| {
+            let (key, value) = pair.trim().split_once('=')?;
+            (key.trim() == name).then_some(value)
+        });
+    let secret = secrets.next()?;
+    secrets.next().is_none().then(|| login_state(secret))
 }
 
 async fn page(
@@ -690,13 +729,35 @@ async fn page(
     Extension(RequestHost(host)): Extension<RequestHost>,
     RawQuery(query): RawQuery,
 ) -> Response {
+    let query = query.unwrap_or_default();
+    let param = |name: &str| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .find_map(|(key, value)| (key == name).then_some(value))
+    };
     if host != app.canonical {
         if !app.upstreams.contains_key(&host) {
             return StatusCode::NOT_FOUND.into_response();
         }
-        let next = url::form_urlencoded::parse(query.as_deref().unwrap_or_default().as_bytes())
-            .find_map(|(name, value)| (name == "next").then_some(value));
-        return Redirect::to(&app.browser_login_url(&host, next.as_deref())).into_response();
+        return app.browser_login(&host, param("next").as_deref());
+    }
+    // A link to sign in to a site goes round through that site, which gives
+    // the browser its cookie and comes back with the state. The origin signs
+    // in to its own site without a ticket, so a link that names it comes back
+    // without `app`. Neither can loop.
+    if param("state").is_none()
+        && let Some(site) = param("app").and_then(|site| Endpoint::parse(&site, Some(443)).ok())
+        && app.upstreams.contains_key(&site)
+    {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(next) = param("next") {
+            query.append_pair("next", &next);
+        }
+        let login = format!(
+            "{}{PREFIX}/login?{}",
+            approval::site_origin(&site),
+            query.finish()
+        );
+        return Redirect::to(&login).into_response();
     }
     Html(app.ui.auth_html.clone()).into_response()
 }
@@ -713,6 +774,7 @@ fn safe_return_path(path: &str) -> bool {
 async fn complete_login(
     State(app): State<Arc<App>>,
     Extension(RequestHost(host)): Extension<RequestHost>,
+    headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Result<Response, ApiError> {
     let key = url::form_urlencoded::parse(query.as_deref().unwrap_or_default().as_bytes())
@@ -724,11 +786,24 @@ async fn complete_login(
             }
         })
         .ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid login ticket"))?;
+    let proof = login_proof(&headers, &host);
     let (ticket, cookie) = {
         let mut tickets = app.tickets.lock().map_err(ApiError::internal)?;
+        // A ticket presented by another browser stays for the one that began
+        // the sign-in.
         let ticket = tickets
             .get(&key)
-            .filter(|ticket| ticket.host == host && ticket.deadline > Instant::now())
+            .filter(|ticket| {
+                ticket.host == host
+                    && ticket.deadline > Instant::now()
+                    && proof.as_ref().is_some_and(|proof| {
+                        aws_lc_rs::constant_time::verify_slices_are_equal(
+                            proof.as_bytes(),
+                            ticket.state.as_bytes(),
+                        )
+                        .is_ok()
+                    })
+            })
             .ok_or(ApiError(StatusCode::UNAUTHORIZED, "invalid login ticket"))?;
         check_generation(&app, ticket.generation)?;
         let site = app
@@ -742,7 +817,16 @@ async fn complete_login(
         let ticket = tickets.remove(&key).expect("ticket held under lock");
         (ticket, cookie)
     };
-    Ok(([(SET_COOKIE, cookie)], Redirect::to(&ticket.next)).into_response())
+    let used = format!(
+        "{LOGIN_COOKIE}-{}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax",
+        host.port
+    );
+    let used = HeaderValue::from_str(&used).map_err(ApiError::internal)?;
+    Ok((
+        AppendHeaders([(SET_COOKIE, cookie), (SET_COOKIE, used)]),
+        Redirect::to(&ticket.next),
+    )
+        .into_response())
 }
 
 const REVALIDATE: &str = "no-cache";
@@ -1034,9 +1118,17 @@ async fn login_start(
                 .next
                 .filter(|next| safe_return_path(next))
                 .unwrap_or_else(|| "/".into());
+            let state = browser
+                .state
+                .filter(|state| {
+                    URL_SAFE_NO_PAD
+                        .decode(state)
+                        .is_ok_and(|hash| hash.len() == 32)
+                })
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid sign-in state"))?;
             return Ok(Json(
                 app.auth
-                    .start_login(Grant::BrowserLogin { host, next }, peer)?,
+                    .start_login(Grant::BrowserLogin { host, next, state }, peer)?,
             ));
         }
         let holder = asking_key(body.credential.take());
@@ -1233,7 +1325,7 @@ async fn login_finish(
                 app.remotes.approve(&code, generation, user)?;
                 Ok(Json(serde_json::json!({ "approved": true })).into_response())
             }
-            Grant::BrowserLogin { host, next } => {
+            Grant::BrowserLogin { host, next, state } => {
                 let key = Uuid::new_v4();
                 let mut tickets = app.tickets.lock().map_err(ApiError::internal)?;
                 let now = Instant::now();
@@ -1250,6 +1342,7 @@ async fn login_finish(
                     LoginTicket {
                         host,
                         next,
+                        state,
                         generation,
                         user,
                         deadline: now + Duration::from_secs(30),
@@ -1678,7 +1771,7 @@ async fn reverse(
                     .finish();
                 Redirect::to(&format!("{PREFIX}/login?{query}")).into_response()
             } else {
-                Redirect::to(&app.browser_login_url(&host, Some(target))).into_response()
+                app.browser_login(&host, Some(target))
             }
         } else {
             ApiError(StatusCode::UNAUTHORIZED, "YubiKey sign-in required").into_response()

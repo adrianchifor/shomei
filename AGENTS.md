@@ -79,7 +79,7 @@ http_upstream = "http://web:8080"
 session_ttl_seconds = 600
 ```
 
-Unauthenticated HTML `GET` requests redirect to the login page and return to the original path after approval. A website can also link to login directly. Use an absolute gateway URL when linking from a different origin.
+Unauthenticated HTML `GET` requests redirect to the login page and return to the original path after approval. A website can also link to login directly. Use the site's absolute URL when linking from a different origin. A sign-in to a site on another hostname starts on that hostname, which gives the browser a short-lived cookie so that only this browser can complete it.
 
 ```html
 <a href="/_shomei/login?next=%2Fdashboard">Continue with YubiKey</a>

@@ -998,12 +998,15 @@ async fn routes_sites_by_authority_and_keeps_their_approvals_separate() {
     )
     .await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let login = url::Url::parse(resp.headers()[LOCATION].to_str().unwrap()).unwrap();
     assert!(
-        resp.headers()[LOCATION]
-            .to_str()
-            .unwrap()
+        login
+            .as_str()
             .starts_with("https://localhost:8443/_shomei/login?app=")
     );
+    let (_, sign_in_state) = login.query_pairs().find(|(key, _)| key == "state").unwrap();
+    let login_cookie = resp.headers()[SET_COOKIE].to_str().unwrap();
+    let login_cookie = login_cookie.split_once(';').unwrap().0.to_owned();
 
     let start = async |body, counter| {
         let response = send(&router, post_json("/_shomei/api/auth/start", body)).await;
@@ -1040,7 +1043,9 @@ async fn routes_sites_by_authority_and_keeps_their_approvals_separate() {
     );
 
     let login = start(
-        json!({ "browser_login": { "app": private_host, "next": "/status?q=1" } }),
+        json!({ "browser_login": {
+            "app": private_host, "next": "/status?q=1", "state": sign_in_state
+        } }),
         3,
     )
     .await;
@@ -1052,7 +1057,10 @@ async fn routes_sites_by_authority_and_keeps_their_approvals_separate() {
     assert_eq!(
         send(
             &router,
-            hosted(public_host, path).body(Body::empty()).unwrap()
+            hosted(public_host, path)
+                .header(COOKIE, &login_cookie)
+                .body(Body::empty())
+                .unwrap()
         )
         .await
         .status(),
@@ -1060,7 +1068,10 @@ async fn routes_sites_by_authority_and_keeps_their_approvals_separate() {
     );
     let complete = send(
         &router,
-        hosted(private_host, path).body(Body::empty()).unwrap(),
+        hosted(private_host, path)
+            .header(COOKIE, &login_cookie)
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(complete.headers()[LOCATION], "/status?q=1");
@@ -1166,6 +1177,229 @@ async fn routes_sites_by_authority_and_keeps_their_approvals_separate() {
     for server in servers {
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn a_browser_sign_in_completes_only_in_the_browser_that_began_it() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let identities = dir.path().join("identities");
+    let file = dir.path().join("shomei.toml");
+    let config = format!(
+        r#"
+        origin = "https://localhost:8443"
+        tls_cert = "unused"
+        tls_key = "unused"
+        state_dir = {:?}
+        identities_file = {identities:?}
+        http_upstream = "http://{addr}"
+
+        [[http_upstreams]]
+        hostname = "app.example.test"
+        upstream = "http://{addr}"
+        user_header = "X-User"
+    "#,
+        dir.path(),
+        addr = upstream.local_addr().unwrap()
+    );
+    std::fs::write(&file, config).unwrap();
+    let config = Config::load(&file).unwrap();
+    let (auth, signer) = test_auth(
+        &config.origin,
+        &config.state_dir,
+        &identities,
+        &config.limits,
+        false,
+    );
+    let state = state_with_auth(config, auth, None).unwrap();
+    name_key(&state, &identities, Some("bob@example.test"));
+    let router = routes(state);
+    let server = tokio::spawn(async move {
+        axum::serve(
+            upstream,
+            Router::new().fallback(|request: Request| async move {
+                let header = |name| {
+                    request
+                        .headers()
+                        .get(name)
+                        .map_or("-", |value| value.to_str().unwrap())
+                        .to_owned()
+                };
+                (
+                    AppendHeaders([
+                        (
+                            SET_COOKIE,
+                            "__Host-shomei-login-8443=planted; Path=/; Secure",
+                        ),
+                        (SET_COOKIE, "app=new"),
+                    ]),
+                    format!("{}|{}", header("x-user"), header("cookie")),
+                )
+            }),
+        )
+        .await
+        .unwrap();
+    });
+    let site = "app.example.test:8443";
+    let hosted = |path: &str| {
+        http::Request::builder()
+            .uri(path)
+            .header(HOST, site)
+            .extension(Peer("127.0.0.1".parse().unwrap()))
+    };
+    // A browser that begins a sign-in on the site gets a cookie there, and
+    // the login page on the gateway origin gets its hash.
+    let begin = async |path: &str| {
+        let response = send(
+            &router,
+            hosted(path)
+                .header(ACCEPT, "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
+        assert!(cookie.starts_with("__Host-shomei-login-8443="), "{cookie}");
+        assert!(cookie.ends_with("; Path=/; Max-Age=300; Secure; HttpOnly; SameSite=Lax"));
+        let login = url::Url::parse(response.headers()[LOCATION].to_str().unwrap()).unwrap();
+        assert_eq!(
+            login.origin().ascii_serialization(),
+            "https://localhost:8443"
+        );
+        let page = request(&login[url::Position::BeforePath..]);
+        let page = send(&router, page.body(Body::empty()).unwrap()).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert!(!page.headers().contains_key(SET_COOKIE));
+        let query: HashMap<String, String> = login.query_pairs().into_owned().collect();
+        (cookie.split_once(';').unwrap().0.to_owned(), query)
+    };
+    let ticket = async |query: &HashMap<String, String>, counter| {
+        let body = json!({ "browser_login": {
+            "app": query["app"], "next": query["next"], "state": query["state"]
+        } });
+        let start = send(&router, post_json("/_shomei/api/auth/start", body)).await;
+        assert_eq!(start.status(), StatusCode::OK);
+        let answer = signed_answer(&signer, &json_body(start).await, counter);
+        let finish = send(&router, post_json("/_shomei/api/auth/finish", answer)).await;
+        let redirect = json_body(finish).await["redirect"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let redirect = url::Url::parse(&redirect).unwrap();
+        assert_eq!(redirect.host_str(), Some("app.example.test"));
+        redirect[url::Position::BeforePath..].to_owned()
+    };
+    let complete = async |path: &str, cookie: Option<&str>| {
+        let mut request = hosted(path);
+        if let Some(cookie) = cookie {
+            request = request.header(COOKIE, cookie);
+        }
+        send(&router, request.body(Body::empty()).unwrap()).await
+    };
+
+    let (mine, query) = begin("/dashboard?x=1").await;
+    assert_eq!(query["app"], site);
+    assert_eq!(query["next"], "/dashboard?x=1");
+    let (theirs, other) = begin("/").await;
+    assert_ne!(query["state"], other["state"]);
+    for body in [
+        json!({ "browser_login": { "app": site, "next": "/" } }),
+        json!({ "browser_login": { "app": site, "next": "/", "state": "abc" } }),
+    ] {
+        let start = send(&router, post_json("/_shomei/api/auth/start", body)).await;
+        assert_eq!(start.status(), StatusCode::BAD_REQUEST);
+    }
+
+    // Someone else's ticket is refused in this browser, and refusing it
+    // leaves it for the browser that began that sign-in.
+    let path = ticket(&query, 1).await;
+    let second = ticket(&other, 2).await;
+    for (path, cookie) in [
+        (&path, None),
+        (&path, Some(theirs.as_str())),
+        (&path, Some("__Host-shomei-login-8443=forged")),
+        (&second, Some(mine.as_str())),
+    ] {
+        let refused = complete(path, cookie).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        assert!(!refused.headers().contains_key(SET_COOKIE));
+        assert_eq!(json_body(refused).await["error"], "invalid login ticket");
+    }
+    let done = complete(&path, Some(&format!("app=1; {mine}"))).await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    assert_eq!(done.headers()[LOCATION], "/dashboard?x=1");
+    let cookies: Vec<_> = done
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(cookies.len(), 2);
+    assert_eq!(
+        cookies[1],
+        "__Host-shomei-login-8443=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"
+    );
+    let session = cookies[0].split_once(';').unwrap().0.to_owned();
+    assert!(session.starts_with("__Host-shomei-8443="));
+    let spent = complete(&path, Some(&mine)).await;
+    assert_eq!(spent.status(), StatusCode::UNAUTHORIZED);
+    let theirs_done = complete(&second, Some(&theirs)).await;
+    assert_eq!(theirs_done.status(), StatusCode::SEE_OTHER);
+
+    // The upstream sees who signed in and none of the gateway's cookies, and
+    // cannot set the login cookie itself.
+    let page = hosted("/dashboard?x=1").header(COOKIE, format!("app=1; {session}; {mine}"));
+    let page = send(&router, page.body(Body::empty()).unwrap()).await;
+    let cookies: Vec<_> = page.headers().get_all(SET_COOKIE).iter().collect();
+    assert_eq!(cookies, ["app=new"]);
+    assert_eq!(seen(page).await, "bob@example.test|app=1");
+
+    // A login link on the gateway origin with no state goes round through
+    // the site, which gives the browser its cookie.
+    let link = request("/_shomei/login?app=app.example.test%3A8443&next=%2Fx");
+    let link = send(&router, link.body(Body::empty()).unwrap()).await;
+    assert_eq!(link.status(), StatusCode::SEE_OTHER);
+    assert!(!link.headers().contains_key(SET_COOKIE));
+    let back = url::Url::parse(link.headers()[LOCATION].to_str().unwrap()).unwrap();
+    assert_eq!(
+        back.as_str(),
+        "https://app.example.test:8443/_shomei/login?next=%2Fx"
+    );
+    let (cookie, query) = begin(&back[url::Position::BeforePath..]).await;
+    assert_eq!(query["next"], "/x");
+    let path = ticket(&query, 3).await;
+    let done = complete(&path, Some(&cookie)).await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    assert_eq!(done.headers()[LOCATION], "/x");
+
+    // The gateway origin signs in on its own page, which needs no ticket: a
+    // link that names it as the site is sent there without the name.
+    let own = request("/_shomei/login?app=localhost%3A8443&next=%2Fy");
+    let own = send(&router, own.body(Body::empty()).unwrap()).await;
+    assert_eq!(own.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        own.headers()[LOCATION],
+        "https://localhost:8443/_shomei/login?next=%2Fy"
+    );
+    let html = request("/y").header(ACCEPT, "text/html");
+    let redirect = send(&router, html.body(Body::empty()).unwrap()).await;
+    assert_eq!(redirect.headers()[LOCATION], "/_shomei/login?next=%2Fy");
+    assert!(!redirect.headers().contains_key(SET_COOKIE));
+    let page = request("/_shomei/login?next=%2Fy").body(Body::empty());
+    let page = send(&router, page.unwrap()).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(!page.headers().contains_key(SET_COOKIE));
+    let start = send(&router, post_json("/_shomei/api/auth/start", json!({}))).await;
+    let answer = signed_answer(&signer, &json_body(start).await, 4);
+    let finish = send(&router, post_json("/_shomei/api/auth/finish", answer)).await;
+    assert_eq!(finish.status(), StatusCode::OK);
+    let session = shomei_cookie(&finish);
+    assert!(session.starts_with("__Host-shomei="));
+    let page = request("/y").header(COOKIE, session);
+    let page = send(&router, page.body(Body::empty()).unwrap()).await;
+    assert_eq!(seen(page).await, "-|-");
+    server.abort();
 }
 
 #[tokio::test]

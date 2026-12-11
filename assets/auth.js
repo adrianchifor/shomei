@@ -4,6 +4,7 @@ const notice = document.querySelector("#status");
 const query = new URLSearchParams(location.search);
 const app = query.get("app");
 const next = query.get("next") || "/";
+const state = query.get("state");
 let busy = false;
 
 function destination() {
@@ -17,7 +18,7 @@ async function run() {
   busy = true;
   try {
     notice.textContent = "Tap your YubiKey to continue.";
-    const approval = await prepareApproval(app ? { browser_login: { app, next } } : {});
+    const approval = await prepareApproval(app ? { browser_login: { app, next, state } } : {});
     const signed = await signApproval(approval);
     notice.textContent = "Verifying YubiKey approval…";
     const result = await post("/_shomei/api/auth/finish", signed);
