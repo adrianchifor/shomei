@@ -40,7 +40,7 @@ async function load() {
       notice.textContent = "This was already approved.";
       return;
     }
-    notice.textContent = "Approve only if this code is the one your command line shows.";
+    notice.textContent = "Approve only if you just asked for this yourself, and your command line shows this code.";
     button.hidden = false;
     button.addEventListener("click", approve);
   } catch (error) {

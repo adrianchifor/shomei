@@ -24,9 +24,29 @@ function describe(details, withHost) {
   return details.request.method + " " + host + details.request.path;
 }
 
-async function authorize(details, signal) {
+function duration(seconds) {
+  for (const [size, unit] of [[86400, "day"], [3600, "hour"], [60, "minute"]]) {
+    if (seconds >= size && seconds % size === 0) return seconds / size + " " + unit + (seconds === size ? "" : "s");
+  }
+  return seconds + " second" + (seconds === 1 ? "" : "s");
+}
+
+// Says what one tap goes on to approve when the rule's approval is reusable.
+function showReuse(root, details, reuse) {
+  const note = root.querySelector("[data-shomei-reuse]");
+  note.hidden = !reuse;
+  if (reuse) {
+    note.textContent = "One tap also approves later " + details.request.method + " requests under "
+      + reuse.scope + ", for " + duration(reuse.ttl_seconds) + ".";
+  }
+}
+
+async function authorize(details, signal, root) {
   if (!supportsWebAuthn()) throw new Error("Open Shomei over HTTPS in a browser with WebAuthn support.");
-  const challenge = await prepareApproval({ browser_approval: details }, signal);
+  const challenge = await prepareApproval(
+    { browser_approval: { host: details.host, request: details.request } }, signal);
+  // The gateway's own answer, in place of what the page was told.
+  showReuse(root, details, challenge.reuse);
   signal?.throwIfAborted();
   const signed = await signApproval(challenge, signal);
   signal?.throwIfAborted();
@@ -91,6 +111,7 @@ async function promptApproval(gateway, details, signal) {
     root.innerHTML = await response.text();
     const dialog = root.querySelector("dialog");
     dialog.querySelector("[data-shomei-request]").textContent = describe(details, false);
+    showReuse(dialog, details, details.reuse);
     dialog.querySelector("[data-shomei-cancel]").addEventListener("click", cancel);
     dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
@@ -99,7 +120,7 @@ async function promptApproval(gateway, details, signal) {
     document.body.append(overlay);
     dialog.showModal();
     return gateway === location.origin
-      ? await authorize(details, controller.signal)
+      ? await authorize(details, controller.signal, dialog)
       : await popupApproval(gateway, details, dialog, controller.signal);
   } finally {
     signal.removeEventListener("abort", cancel);
@@ -140,7 +161,7 @@ export async function approvedFetch(input, init) {
   let approval = remembered(key, target.pathname);
   const check = await post(prefix + "/api/auth/browser/check", { request: details, approval }, request.signal);
   if (!check.ready) {
-    const result = await promptApproval(check.gateway, { host: check.host, request: details }, request.signal);
+    const result = await promptApproval(check.gateway, { host: check.host, request: details, reuse: check.reuse }, request.signal);
     if (result.site_origin !== location.origin) throw new Error("Shomei returned approval for a different site.");
     approval = result.approval;
     if (result.reusable && check.scope) {
@@ -161,12 +182,13 @@ if (document.documentElement.hasAttribute("data-shomei-popup")) {
     const opener = window.opener;
     if (!opener || !query.get("id")) throw new Error("Open this prompt from the application.");
     document.querySelector("[data-shomei-request]").textContent = describe(details, true);
+    showReuse(document, details, details.reuse);
     verify.disabled = false;
     verify.addEventListener("click", async () => {
       verify.disabled = true;
       status.textContent = "Tap your YubiKey to continue.";
       try {
-        const result = await authorize(details);
+        const result = await authorize(details, undefined, document);
         opener.postMessage({ type: "shomei-approval", id: query.get("id"), result }, result.site_origin);
         status.textContent = "Approved. You can close this window.";
       } catch (error) {

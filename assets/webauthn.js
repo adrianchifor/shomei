@@ -32,9 +32,10 @@ function encode(value) {
 }
 
 export async function prepareApproval(request = {}, signal) {
-  const { challenge_id, publicKey } = await post("/_shomei/api/auth/start", request, signal);
+  const { challenge_id, publicKey, reuse } = await post("/_shomei/api/auth/start", request, signal);
   return {
     challenge_id,
+    reuse,
     loadedAt: Date.now(),
     publicKey: {
       ...publicKey,
