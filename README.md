@@ -34,10 +34,12 @@ chmod 0644 local/config/identities
 docker compose -f compose.deploy.yaml up --wait
 
 curl -si --cacert "$ca" -X POST "$deploy" # 401 Unauthorized
-approval="$("$shomei" sign --ca-file "$ca")" && curl -fsS --cacert "$ca" \
-  -H "Authorization: Shomei $approval" -X POST "$deploy"
+approval="$("$shomei" sign --ca-file "$ca")" &&
+  printf 'Authorization: Shomei %s\n' "$approval" | curl -fsS --cacert "$ca" -H @- -X POST "$deploy"
 # Enter your PIN if prompted and touch your YubiKey. Expect HTTP 200 with the new deploy revision.
 ```
+
+`-H @-` reads the header from standard input, because other users of the machine can read a command's arguments. The examples below send every token this way.
 
 ## SSH demo
 
@@ -107,7 +109,7 @@ protected_paths = ["/api/deploy"]
 
 CLI clients can run `shomei sign` and send the result in `Authorization: Shomei <assertion>`. Add `-X METHOD` with the full URL, as in `shomei sign -X POST https://app.example.com/api/deploy?env=prod`, to approve only that method, path, and query. A bound assertion issues no session.
 
-Set `protected_session_ttl_seconds` on the gateway or HTTP upstream. Override it on a path with `session_ttl_seconds`. The most specific rule wins. The default of `0` requires a fresh approval each time. A positive TTL allows reuse for the same host, method, and protected rule, up to 432000 seconds (5 days). The browser overlay keeps its approval in the tab. With curl, save the session cookie with `-c cookies.txt` on the signed request and send it with `-b cookies.txt` on subsequent requests.
+Set `protected_session_ttl_seconds` on the gateway or HTTP upstream. Override it on a path with `session_ttl_seconds`. The most specific rule wins. The default of `0` requires a fresh approval each time. A positive TTL allows reuse for the same host, method, and protected rule, up to 432000 seconds (5 days). The browser overlay keeps its approval in the tab. With curl, save the session cookie with `-c cookies.txt` on the signed request and send it with `-b cookies.txt` on subsequent requests. Run the signed request under `umask 077`, as in `(umask 077 && curl …)`, because curl otherwise creates the file readable by other users.
 
 ```toml
 protected_session_ttl_seconds = 300
@@ -141,6 +143,8 @@ X-Forwarded-Roles = "admin,deploy"
 The gateway reloads the file when it changes, and the new headers apply to sessions that are already open. A file that fails to parse is logged and the last valid one stays in effect. Deleting the file removes every user's extra headers. The file must exist when the gateway starts.
 
 The gateway removes these headers from every incoming request before it sets them, so a client cannot claim to be someone. A request nobody approved, such as one to a public path beside `protected_paths`, reaches the upstream without them, and so does a request approved with a key whose entry names no one. Omit `protected_paths` when the application needs the user on every request. Changing the user of a key ends its sessions. The application must accept these headers from the gateway only, so keep its listener private.
+
+A header name that leaves `[user_headers]` or the file is still removed until the gateway restarts, and after that clients can set it. Before you remove the last use of a header that the application trusts, stop the application trusting it, or keep an entry that sets it.
 
 ### Add a browser approval overlay
 
@@ -192,7 +196,7 @@ shomei sign --remote -X POST https://deploy.example.com/api/deploy
 # Approve only if the page shows the code A3BK-EDSH.
 ```
 
-Open the link on a device that has the key and can reach the gateway. The page shows the site, what is being approved, the address that asked and the code. Compare the code with the command line's, then approve with the key. `sign --remote` then prints a token to send as `Authorization: Shomei <token>`, exactly as it prints an assertion without `--remote`.
+Open the link on a device that has the key and can reach the gateway. The page shows the site, what is being approved, the address that asked and the code. Compare the code with the command line's, then approve with the key. `sign --remote` then prints a token to send as `Authorization: Shomei <token>`, exactly as it prints an assertion without `--remote`. On a shared machine, pass it to curl on standard input as the [quickstart](#quickstart) does.
 
 The token stands for the signature. It takes the same destination and `-X` as `sign`, works once, covers a whole site or one request, and leaves the same session or reusable approval behind, so `protected_paths` and their session times apply unchanged.
 
@@ -210,15 +214,13 @@ The main HTTPS listener handles reverse and forward HTTP/HTTPS traffic on port 8
 gateway=https://shomei.example.com:8443
 target=https://status.internal.example.com/
 approval="$(shomei sign --proxy "$gateway" "$target")" &&
-  curl --proxy "$gateway" \
-    --proxy-header "Proxy-Authorization: Shomei $approval" \
-    "$target"
+  printf 'Proxy-Authorization: Shomei %s\n' "$approval" |
+  curl --proxy "$gateway" --proxy-header @- "$target"
 
 target=http://reports.internal.example.com/today
 session="$(shomei sign --proxy "$gateway" --session "$target")" &&
-  curl --proxy "$gateway" \
-    --proxy-header "Proxy-Authorization: Shomei-Session $session" \
-    "$target"
+  printf 'Proxy-Authorization: Shomei-Session %s\n' "$session" |
+  curl --proxy "$gateway" --proxy-header @- "$target"
 ```
 
 HTTPS stays encrypted through the tunnel. The proxy authorizes the destination when the tunnel opens. A deploy behind the reverse proxy can still ask for a fresh browser WebAuthn approval for each write. [curl proxy options](https://curl.se/docs/manpage.html#--proxy-header)

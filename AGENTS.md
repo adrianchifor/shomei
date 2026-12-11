@@ -97,7 +97,7 @@ protected_paths = ["/api/deploy"]
 
 The app owns the button, request method, and payload. Import `approvedFetch` from `/_shomei/approval.js` and call it with the same URL and options you would give `fetch`. It loads the overlay HTML and CSS from the app origin and sends the request after approval. On an app hostname separate from `origin`, the overlay uses a gateway popup for WebAuthn. [Deploy demo script](fixtures/deploy/deploy.js)
 
-Set `protected_session_ttl_seconds` on the gateway or HTTP upstream. Override it with `{ path = "/api/deploy", session_ttl_seconds = 0 }` in `protected_paths`. The default is `0` for a fresh approval each time. Positive TTLs, up to 432000 seconds (5 days), reuse approval for the same host, method, and rule. The overlay reuses approval in the tab. For curl, save the cookie with `-c local/session.txt` on the signed request and send it with `-b local/session.txt` afterward. Both expire on allowlist revocation or gateway restart. [Protected path configuration](README.md#protect-selected-endpoints)
+Set `protected_session_ttl_seconds` on the gateway or HTTP upstream. Override it with `{ path = "/api/deploy", session_ttl_seconds = 0 }` in `protected_paths`. The default is `0` for a fresh approval each time. Positive TTLs, up to 432000 seconds (5 days), reuse approval for the same host, method, and rule. The overlay reuses approval in the tab. For curl, save the cookie with `-c local/session.txt` on the signed request and send it with `-b local/session.txt` afterward. Run the signed request under `umask 077`, because curl otherwise creates the file readable by other users. Both expire on allowlist revocation or gateway restart. [Protected path configuration](README.md#protect-selected-endpoints)
 
 ### Pass the approver to the application
 
@@ -110,7 +110,7 @@ user_header = "X-Forwarded-User"
 X-Forwarded-Roles = "admin,deploy"
 ```
 
-Use `user_headers_file = "/etc/shomei/user-headers.toml"` in place of `[user_headers]` to change these headers without a restart. The file holds one table per user, such as `["alice@example.com"]` with `X-Forwarded-Roles = "admin,deploy"` under it. Replace it atomically and the gateway reloads it, for open sessions too. An invalid file keeps the last valid one, and deleting it removes every user's extra headers.
+Use `user_headers_file = "/etc/shomei/user-headers.toml"` in place of `[user_headers]` to change these headers without a restart. The file holds one table per user, such as `["alice@example.com"]` with `X-Forwarded-Roles = "admin,deploy"` under it. Replace it atomically and the gateway reloads it, for open sessions too. An invalid file keeps the last valid one, and deleting it removes every user's extra headers. A header name that leaves the table or the file is still stripped until the gateway restarts, and after that clients can set it. Before you remove the last use of a header that the application trusts, stop the application trusting it, or keep an entry that sets it.
 
 With `protected_paths`, only requests to protected paths carry the headers. Omit `protected_paths` to identify the user on every request. A key with no user in the allowlist is approved as before and sends no header. [Details](README.md#tell-the-upstream-who-approved)
 
@@ -121,11 +121,11 @@ For a custom WebAuthn client, `POST {}` as JSON to `/_shomei/api/auth/start`. A 
 Agents can obtain a one-use assertion with `shomei sign`. It approves any path on that host unless you pass `-X METHOD` and the full URL, which binds it to that one request and issues no session. The CLI prints what the touch approves. The following example calls a read endpoint and saves the returned cookie for later requests to the same gateway.
 
 ```sh
-assertion="$(shomei sign)" && curl --fail-with-body \
-  -H "Authorization: Shomei $assertion" -c local/session.txt "$SHOMEI_PROXY/status"
+assertion="$(shomei sign)" && printf 'Authorization: Shomei %s\n' "$assertion" |
+  (umask 077 && curl --fail-with-body -H @- -c local/session.txt "$SHOMEI_PROXY/status")
 ```
 
-Pass `--cacert "$SHOMEI_CA_FILE"` to curl for a private CA. Session cookies belong to the issuing gateway process and expire on restart.
+`-H @-` reads the header from standard input, because other users of the machine can read a command's arguments. Send every token this way. Pass `--cacert "$SHOMEI_CA_FILE"` to curl for a private CA. Session cookies belong to the issuing gateway process and expire on restart.
 
 ## Forward HTTP, HTTPS, and TCP
 
@@ -136,12 +136,11 @@ Set `allow_all = true` in place of CIDRs, DNS suffixes, and ports to allow all r
 ```sh
 target=https://status.internal.example.com/
 approval="$(shomei sign --proxy "$SHOMEI_PROXY" "$target")" &&
-  curl --proxy "$SHOMEI_PROXY" \
-    --proxy-header "Proxy-Authorization: Shomei $approval" \
-    "$target"
+  printf 'Proxy-Authorization: Shomei %s\n' "$approval" |
+  curl --proxy "$SHOMEI_PROXY" --proxy-header @- "$target"
 ```
 
-Pass `--session` to issue a reusable forward session, and send it as `Proxy-Authorization: Shomei-Session <token>`. Reverse browser WebAuthn uses cookies. For a private proxy CA, pass `--proxy-cacert "$SHOMEI_CA_FILE"` to curl.
+Pass `--session` to issue a reusable forward session, and send it the same way as `Proxy-Authorization: Shomei-Session <token>`. Reverse browser WebAuthn uses cookies. For a private proxy CA, pass `--proxy-cacert "$SHOMEI_CA_FILE"` to curl.
 
 Expose `tcp.public_port` (9443 by default) as raw TCP on the authorization hostname. Shomei verifies mTLS certificates on this listener.
 
@@ -245,7 +244,7 @@ cargo add shomei-client anyhow
 cargo add tokio --features macros,rt-multi-thread,net,io-util,time
 ```
 
-If Cargo reports that `rsa` has no `sha2` feature, your lockfile holds `rsa` 0.10.0, which a WebAuthn dependency does not accept yet. Run `cargo update -p rsa --precise 0.10.0-rc.19`.
+If Cargo reports that `rsa` has no `sha2` feature, your lockfile holds `rsa` 0.10.0, which a WebAuthn dependency does not accept yet. Run `cargo update -p rsa --precise 0.10.0-rc.19`. `cargo audit` reports that pre-release under RUSTSEC-2023-0071, a timing side channel in operations with an RSA private key. Shomei and its WebAuthn dependency use RSA only to verify signatures in attestation chains, never with a private key.
 
 ### Connect to a gateway
 
