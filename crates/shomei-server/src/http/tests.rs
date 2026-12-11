@@ -6,6 +6,7 @@ use rcgen::{CertificateParams, KeyPair};
 use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
 use serde_json::{Value, json};
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, UnixListener},
     time::sleep,
 };
@@ -104,15 +105,7 @@ async fn http_forward_requires_signed_approvals_or_scoped_sessions() {
     let proxy_router = router.clone();
     let proxy = tokio::spawn(async move {
         let (socket, peer) = listener.accept().await.unwrap();
-        super::serve(
-            socket,
-            peer,
-            tls,
-            proxy_router,
-            app,
-            Arc::new(Semaphore::new(16)),
-        )
-        .await;
+        super::serve(socket, peer, tls, proxy_router, app, Capacity::new(16, 100)).await;
     });
     let http_server = tokio::spawn(async move {
         let app = Router::new().fallback(move |request: Request| async move {
@@ -385,15 +378,7 @@ async fn forward_scopes_never_reach_a_reverse_upstream() {
         let router = router.clone();
         async move {
             let (socket, peer) = listener.accept().await.unwrap();
-            super::serve(
-                socket,
-                peer,
-                tls,
-                router,
-                state,
-                Arc::new(Semaphore::new(16)),
-            )
-            .await;
+            super::serve(socket, peer, tls, router, state, Capacity::new(16, 100)).await;
         }
     });
     let tls = TlsConnector::from(Arc::new(
@@ -1295,7 +1280,7 @@ async fn routes_sites_by_authority_and_keeps_their_approvals_separate() {
             incoming_tls,
             router,
             state,
-            Arc::new(Semaphore::new(16)),
+            Capacity::new(16, 100),
         )
         .await;
     });
@@ -3248,13 +3233,13 @@ async fn idle_connections_release_handshake_and_http2_slots() {
     let tls = identity.server(None).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let handshakes = Arc::new(Semaphore::new(1));
+    let handshakes = Capacity::new(1, 100);
     let server = tokio::spawn(async move {
         loop {
-            let (socket, _) = listener.accept().await.unwrap();
+            let (socket, peer) = listener.accept().await.unwrap();
             let (tls, handshakes) = (tls.clone(), handshakes.clone());
             tokio::spawn(async move {
-                let Some(stream) = accept_tls(socket, &tls, &handshakes).await else {
+                let Some(stream) = accept_tls(socket, peer.ip(), &tls, &handshakes).await else {
                     return;
                 };
                 let requests = AtomicU64::new(0);
@@ -3298,4 +3283,90 @@ async fn idle_connections_release_handshake_and_http2_slots() {
         .await
         .expect("an idle HTTP/2 connection kept its slot");
     server.abort();
+}
+
+#[tokio::test]
+async fn a_client_address_holds_at_most_its_share_of_handshakes() {
+    let (identity, roots) = server_fixture();
+    let tls = identity.server(None).unwrap();
+    let handshakes = Capacity::new(4, 50);
+    let mut addrs = Vec::new();
+    let mut servers = Vec::new();
+    // Each listener stands for one client address.
+    for client in ["192.0.2.1", "192.0.2.2"] {
+        let client: IpAddr = client.parse().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        addrs.push(listener.local_addr().unwrap());
+        let (tls, handshakes) = (tls.clone(), handshakes.clone());
+        servers.push(tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let (tls, handshakes) = (tls.clone(), handshakes.clone());
+                tokio::spawn(async move {
+                    if let Some(mut stream) = accept_tls(socket, client, &tls, &handshakes).await {
+                        let _ = stream.read(&mut [0; 1]).await;
+                    }
+                });
+            }
+        }));
+    }
+    let settled = |available, clients| {
+        let handshakes = handshakes.clone();
+        async move {
+            let counts = || (handshakes.available(), handshakes.clients());
+            timeout(Duration::from_secs(2), async {
+                while counts() != (available, clients) {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("handshake slots stayed at {:?}", counts()));
+        }
+    };
+    let client_config = |roots| {
+        Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    };
+    let localhost = ServerName::try_from("localhost").unwrap();
+    let mut hello = Vec::new();
+    rustls::ClientConnection::new(client_config(roots.clone()), localhost.clone())
+        .unwrap()
+        .write_tls(&mut hello)
+        .unwrap();
+    // Sends a ClientHello and never finishes the handshake.
+    let stall = async |addr| {
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        socket.write_all(&hello).await.unwrap();
+        socket
+    };
+
+    let held = [stall(addrs[0]).await, stall(addrs[0]).await];
+    settled(2, 1).await;
+    let mut refused = stall(addrs[0]).await;
+    let closed = timeout(Duration::from_secs(2), refused.read(&mut [0; 1])).await;
+    assert!(matches!(closed, Ok(Ok(0) | Err(_))), "{closed:?}");
+    let socket = TcpStream::connect(addrs[1]).await.unwrap();
+    let _other = timeout(
+        Duration::from_secs(2),
+        TlsConnector::from(client_config(roots)).connect(localhost.clone(), socket),
+    )
+    .await
+    .expect("another address waited for a handshake slot")
+    .unwrap();
+    settled(2, 1).await;
+
+    let socket = TcpStream::connect(addrs[1]).await.unwrap();
+    let untrusted = TlsConnector::from(client_config(rustls::RootCertStore::empty()))
+        .connect(localhost, socket)
+        .await;
+    assert!(untrusted.is_err());
+    settled(2, 1).await;
+    drop(held);
+    settled(4, 0).await;
+    for server in servers {
+        server.abort();
+    }
 }

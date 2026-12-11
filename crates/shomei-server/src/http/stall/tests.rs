@@ -145,7 +145,7 @@ async fn gateway(upstream: Router, limits: Limits) -> Gateway {
     let router = routes(state.clone());
     let (identity, roots) = server_fixture();
     let tls = identity.server(None).unwrap();
-    let handshakes = Arc::new(Semaphore::new(16));
+    let handshakes = Capacity::new(16, 100);
     let app = state.clone();
     let server = tokio::spawn(async move {
         crate::serve(listener, app.connections.clone(), move |socket, peer| {

@@ -402,12 +402,12 @@ pub async fn serve(
     tls: TlsAcceptor,
     app: Router,
     state: Arc<App>,
-    handshakes: Arc<Semaphore>,
+    handshakes: Capacity,
 ) {
     if socket.set_nodelay(true).is_err() {
         return;
     }
-    let Some(stream) = accept_tls(socket, &tls, &handshakes).await else {
+    let Some(stream) = accept_tls(socket, peer.ip(), &tls, &handshakes).await else {
         return;
     };
     let app = TowerToHyperService::new(app);
@@ -540,12 +540,12 @@ async fn serve_reverse_tunnel(
     host: Endpoint,
     app: TowerToHyperService<Router>,
     peer: IpAddr,
-    handshakes: Arc<Semaphore>,
+    handshakes: Capacity,
 ) {
     let Ok(Ok(socket)) = timeout(crate::HANDSHAKE_TIMEOUT, upgrade).await else {
         return;
     };
-    let Some(stream) = accept_tls(TokioIo::new(socket), &tls, &handshakes).await else {
+    let Some(stream) = accept_tls(TokioIo::new(socket), peer, &tls, &handshakes).await else {
         return;
     };
     let requests = Arc::new(AtomicU64::new(0));

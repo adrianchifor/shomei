@@ -529,15 +529,16 @@ impl Approval {
 
 pub async fn serve(
     socket: TcpStream,
+    peer: std::net::SocketAddr,
     tls: TlsAcceptor,
     gateway: Arc<Gateway>,
-    handshakes: Arc<Semaphore>,
+    handshakes: Capacity,
     allowed: watch::Receiver<u64>,
 ) {
     if socket.set_nodelay(true).is_err() {
         return;
     }
-    let Some(mut stream) = accept_tls(socket, &tls, &handshakes).await else {
+    let Some(mut stream) = accept_tls(socket, peer.ip(), &tls, &handshakes).await else {
         return;
     };
     let Some(leaf) = stream
