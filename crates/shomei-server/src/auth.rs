@@ -108,6 +108,7 @@ pub enum Grant {
     BrowserLogin {
         host: crate::config::Endpoint,
         next: String,
+        state: String,
     },
     BrowserApproval(crate::http::approval::Intent),
     /// A sign-in that a command line collects, by the code of its link.
