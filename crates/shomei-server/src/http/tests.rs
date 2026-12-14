@@ -2868,6 +2868,48 @@ async fn a_sign_in_that_names_its_key_is_challenged_for_that_key() {
     }
 }
 
+/// The sign-in page can say whose keys it wants, by the key the browser last
+/// used or by user name, for a browser that takes only so many at a time.
+#[tokio::test]
+async fn a_browser_sign_in_that_names_its_key_or_user_is_challenged_for_that_person() {
+    let (state, router, signer, identities, _dir) = identity_gateway("").await;
+    name_key(&state, &identities, Some("alice@example.test"));
+    let sign_in_state = URL_SAFE_NO_PAD.encode([3; 32]);
+    let sign_in = json!({ "app": "localhost:8443", "next": "/", "state": sign_in_state });
+    let start = |who: Value| {
+        let mut body = json!({ "browser_login": sign_in });
+        body.as_object_mut()
+            .unwrap()
+            .extend(who.as_object().unwrap().clone());
+        send(
+            &router,
+            from_gateway_page(post_json("/_shomei/api/auth/start", body)),
+        )
+    };
+    for who in [
+        json!({ "credential": signer.credential() }),
+        json!({ "user": "alice@example.test" }),
+        json!({ "user": "Alice@Example.test" }),
+        // The key wins when both are sent.
+        json!({ "credential": signer.credential(), "user": "nobody" }),
+    ] {
+        let started = start(who).await;
+        assert_eq!(started.status(), StatusCode::OK);
+        let started = json_body(started).await;
+        let allowed = started["publicKey"]["allowCredentials"].as_array().unwrap();
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0]["id"], signer.credential());
+    }
+    for who in [
+        json!({ "user": "bob@example.test" }),
+        json!({ "credential": URL_SAFE_NO_PAD.encode([7; 32]) }),
+    ] {
+        let refused = start(who).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert_eq!(json_body(refused).await["error"], "No YubiKey is enrolled");
+    }
+}
+
 fn from_gateway_page(mut request: Request) -> Request {
     let headers = request.headers_mut();
     headers.insert(ORIGIN, HeaderValue::from_static("https://localhost:8443"));

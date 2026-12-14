@@ -382,6 +382,26 @@ fn a_challenge_for_a_key_s_holder_takes_any_key_of_that_user() {
     assert_eq!(allowed(unnamed), 1);
     assert!(answers(unnamed, unnamed, 1));
     assert!(!answers(unnamed, desk, 2));
+
+    // A browser that cannot say which key it holds names the user. A name
+    // with no key is refused, so it never falls back to every key.
+    let named = |user| auth.start_login_for(Grant::Http, peer, Some(Asking::User(user)));
+    let listed = |user| named(user).unwrap().options.public_key.allow_credentials;
+    assert_eq!(listed("sam").len(), 2);
+    assert_eq!(listed("SAM").len(), 2);
+    assert_eq!(listed("kim").len(), 1);
+    assert!(named("nobody").is_err());
+    assert!(named("").is_err());
+    let challenge = named("sam").unwrap();
+    assert!(
+        auth.finish_login(assertion(&challenge, other, 0x05, 2))
+            .is_err()
+    );
+    let challenge = named("sam").unwrap();
+    assert!(
+        auth.finish_login(assertion(&challenge, phone, 0x05, 2))
+            .is_ok()
+    );
 }
 
 #[test]

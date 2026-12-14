@@ -31,11 +31,69 @@ function encode(value) {
     .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-export async function prepareApproval(request = {}, signal) {
-  const { challenge_id, publicKey, reuse } = await post("/_shomei/api/auth/start", request, signal);
+// Firefox refuses a request that lists more than 20 credentials. Where the
+// gateway lists more, the page says whose keys it wants: a user name the
+// person types, or the key this browser last signed in with.
+const firefox = /\bFirefox\//.test(navigator.userAgent);
+const FIREFOX_KEYS = 20;
+const REMEMBERED = "shomei.credential";
+const NOT_ENROLLED = "No YubiKey is enrolled";
+
+export class NeedsUser extends Error {
+  name = "NeedsUserError";
+  constructor() {
+    super("This gateway has more keys than Firefox can ask for at once. Sign in once at "
+      + location.origin + "/_shomei/login and this browser will remember your key.");
+  }
+}
+
+export function notEnrolled(error) {
+  return error.message === NOT_ENROLLED;
+}
+
+function rememberedKey() {
+  try {
+    return localStorage.getItem(REMEMBERED);
+  } catch {
+    return null;
+  }
+}
+
+export function forgetKey() {
+  try { localStorage.removeItem(REMEMBERED); } catch {}
+}
+
+// Call after the gateway has accepted `signed`.
+export function rememberKey(signed) {
+  if (!firefox) return;
+  try { localStorage.setItem(REMEMBERED, signed.credential.rawId); } catch {}
+}
+
+// The challenge to sign. `narrowed` says it lists one person's keys because
+// the browser could not be offered every key.
+async function start(request, signal, user) {
+  const path = "/_shomei/api/auth/start";
+  const started = await post(path, request, signal);
+  if (!firefox || started.publicKey.allowCredentials.length <= FIREFOX_KEYS) return started;
+  if (user) return { ...await post(path, { ...request, user }, signal), narrowed: true };
+  const credential = rememberedKey();
+  if (credential) {
+    try {
+      return { ...await post(path, { ...request, credential }, signal), narrowed: true };
+    } catch (error) {
+      if (!notEnrolled(error)) throw error;
+      forgetKey();
+    }
+  }
+  throw new NeedsUser();
+}
+
+export async function prepareApproval(request = {}, signal, user) {
+  const { challenge_id, publicKey, reuse, narrowed } = await start(request, signal, user);
   return {
     challenge_id,
     reuse,
+    narrowed,
     loadedAt: Date.now(),
     publicKey: {
       ...publicKey,

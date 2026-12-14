@@ -1,4 +1,4 @@
-import { post, prepareApproval, signApproval, supportsWebAuthn } from "/_shomei/webauthn.js";
+import { post, prepareApproval, rememberKey, signApproval, supportsWebAuthn } from "/_shomei/webauthn.js";
 
 const prefix = "/_shomei";
 const header = "X-Shomei-Browser-Approval";
@@ -50,7 +50,9 @@ async function authorize(details, signal, root) {
   signal?.throwIfAborted();
   const signed = await signApproval(challenge, signal);
   signal?.throwIfAborted();
-  return post(prefix + "/api/auth/finish", signed, signal);
+  const result = await post(prefix + "/api/auth/finish", signed, signal);
+  rememberKey(signed);
+  return result;
 }
 
 function popupApproval(gateway, details, dialog, signal) {
