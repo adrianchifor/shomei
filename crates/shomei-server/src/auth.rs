@@ -69,6 +69,15 @@ pub struct Auth {
 /// The person an allowlist entry names as the holder of a key, if it names one.
 pub type User = Option<Arc<str>>;
 
+/// Who a sign-in says is asking, which decides the keys its challenge lists.
+#[derive(Clone, Copy)]
+pub enum Asking<'a> {
+    /// The holder of this enrolled key: the key, and the others of its user.
+    Key(&'a CredentialID),
+    /// The user of this name, compared without regard to ASCII case.
+    User(&'a str),
+}
+
 struct Device {
     key: DeviceKey,
     user: User,
@@ -354,6 +363,7 @@ impl Auth {
         lock(&self.challenges)?.check_capacity(peer)
     }
 
+    #[cfg(test)]
     pub fn start_login(
         &self,
         grant: Grant,
@@ -384,18 +394,41 @@ impl Auth {
         peer: IpAddr,
         holder: Option<&CredentialID>,
     ) -> Result<Challenge<RequestChallengeResponse>, ApiError> {
+        self.start_login_for(grant, peer, holder.map(Asking::Key))
+    }
+
+    /// Starts a challenge that lists the keys of whoever is `asking`, or every
+    /// enrolled key when the request does not say.
+    pub fn start_login_for(
+        &self,
+        grant: Grant,
+        peer: IpAddr,
+        asking: Option<Asking<'_>>,
+    ) -> Result<Challenge<RequestChallengeResponse>, ApiError> {
         let (options, authentication, generation) = {
             let table = self
                 .devices
                 .read()
                 .map_err(|_| ApiError::internal("identity table poisoned"))?;
-            let user = holder.and_then(|key| table.get(key)?.user.as_ref());
+            let user = match asking {
+                Some(Asking::Key(key)) => table.get(key).and_then(|device| device.user.as_deref()),
+                Some(Asking::User(name)) => Some(name),
+                None => None,
+            };
+            let same_user = |device: &Device| {
+                user.is_some_and(|user| {
+                    device
+                        .user
+                        .as_deref()
+                        .is_some_and(|other| other.eq_ignore_ascii_case(user))
+                })
+            };
             let devices: HashMap<&CredentialID, &Arc<Device>> = table
                 .iter()
-                .filter(|(id, device)| {
-                    holder.is_none_or(|key| {
-                        key == *id || (user.is_some() && device.user.as_ref() == user)
-                    })
+                .filter(|(id, device)| match asking {
+                    None => true,
+                    Some(Asking::Key(key)) => key == *id || same_user(device),
+                    Some(Asking::User(_)) => same_user(device),
                 })
                 .collect();
             if devices.is_empty() {

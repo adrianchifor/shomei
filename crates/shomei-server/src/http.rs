@@ -51,7 +51,7 @@ use webauthn_rs::prelude::{CredentialID, PublicKeyCredential};
 
 use crate::{
     Capacity, Slot, accept_tls,
-    auth::{ApiError, Auth, Grant, SignedChallenge, User},
+    auth::{ApiError, Asking, Auth, Grant, SignedChallenge, User},
     config::{Config, Endpoint, HttpUpstreamConfig, ProtectedPath, UserHeaders},
     session::{Sessions, session_value},
     tailscale::TailscaleSsh,
@@ -974,6 +974,9 @@ struct LoginStart {
     /// The enrolled key that asks, as its credential ID. The challenge then
     /// lists that key and the others of its user, not every enrolled key.
     credential: Option<String>,
+    /// The user who asks, for a browser that cannot say which key it holds.
+    /// The challenge then lists that user's keys. `credential` wins over it.
+    user: Option<String>,
 }
 
 /// The key a command line says it holds. One that is not enrolled matches no
@@ -1109,6 +1112,12 @@ async fn login_start(
         {
             return Err(CLI_ONLY);
         }
+        let holder = asking_key(body.credential.take());
+        let user = body.user.take();
+        let asking = holder
+            .as_ref()
+            .map(Asking::Key)
+            .or(user.as_deref().map(Asking::User));
         if let Some(code) = body.remote_approval.take() {
             if !approval::same_origin_browser(&headers, &app.canonical, true) {
                 return Err(REMOTE_ORIGIN);
@@ -1129,7 +1138,9 @@ async fn login_start(
             }
             let intent = approval::intent(app, browser)?;
             let reuse = intent.reuse();
-            let challenge = app.auth.start_login(Grant::BrowserApproval(intent), peer)?;
+            let challenge =
+                app.auth
+                    .start_login_for(Grant::BrowserApproval(intent), peer, asking)?;
             return Ok(Json(challenge.with_reuse(reuse)));
         }
         if let Some(browser) = body.browser_login.take() {
@@ -1154,20 +1165,16 @@ async fn login_start(
                         .is_ok_and(|hash| hash.len() == 32)
                 })
                 .ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid sign-in state"))?;
-            return Ok(Json(
-                app.auth
-                    .start_login(Grant::BrowserLogin { host, next, state }, peer)?,
-            ));
+            return Ok(Json(app.auth.start_login_for(
+                Grant::BrowserLogin { host, next, state },
+                peer,
+                asking,
+            )?));
         }
-        let holder = asking_key(body.credential.take());
         if let Some(url) = body.http_destination.take() {
             match reverse_grant(app, &url, body.http_method.take())? {
                 Some(grant) => {
-                    return Ok(Json(app.auth.start_login_with(
-                        grant,
-                        peer,
-                        holder.as_ref(),
-                    )?));
+                    return Ok(Json(app.auth.start_login_for(grant, peer, asking)?));
                 }
                 None => body.forward = true,
             }
@@ -1194,10 +1201,10 @@ async fn login_start(
                         StatusCode::BAD_REQUEST,
                         "invalid ML-DSA-65 mTLS CSR",
                     ))?;
-                return Ok(Json(app.auth.start_login_with(
+                return Ok(Json(app.auth.start_login_for(
                     Grant::Forward { key, scope },
                     peer,
-                    holder.as_ref(),
+                    asking,
                 )?));
             }
             if endpoint.port == 22
@@ -1258,11 +1265,7 @@ async fn login_start(
                     "HTTP forward proxy is disabled",
                 ));
             };
-            return Ok(Json(app.auth.start_login_with(
-                grant,
-                peer,
-                holder.as_ref(),
-            )?));
+            return Ok(Json(app.auth.start_login_for(grant, peer, asking)?));
         }
         let grant =
             match body.client_csr_pem {
@@ -1300,11 +1303,7 @@ async fn login_start(
                 }
                 None => Grant::Http,
             };
-        Ok(Json(app.auth.start_login_with(
-            grant,
-            peer,
-            holder.as_ref(),
-        )?))
+        Ok(Json(app.auth.start_login_for(grant, peer, asking)?))
     })
     .await
 }

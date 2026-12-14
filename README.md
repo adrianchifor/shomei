@@ -130,6 +130,8 @@ Omit `protected_paths` to require authentication across the site. Unauthenticate
 
 Every key signs in to the gateway as `shomei`. To let the application behind it know which person approved a request, name each key's holder in the allowlist with `user::token` and set `user_header` for the site. The gateway then sends that header with the user's name on every request the person approved, whether by a session, a protected path approval, or a one-use assertion. `[user_headers]` adds more headers for the users it lists, such as their roles.
 
+Firefox takes at most 20 keys in one sign-in. On a gateway with more, its sign-in page asks for the person's user name the first time and offers only their keys, then remembers the key that signed in. An approval prompt inside an application has no such field, so there the person signs in on the gateway's page once first. A key with no user in the allowlist cannot sign in from Firefox there, so name every key's holder once the allowlist grows past 20 keys. A sign-in that names a user is refused when that user has no key, so anyone who can reach the gateway can learn whether a name is enrolled.
+
 ```toml
 http_upstream = "http://app:8080"
 user_header = "X-Forwarded-User"
