@@ -29,12 +29,11 @@ pub struct Sessions {
     sequence: AtomicU64,
     started: Instant,
     epoch: u64,
-    ttl: u64,
     cookie_name: Cow<'static, str>,
 }
 
 impl Sessions {
-    pub fn new(ttl: u64) -> Result<Self> {
+    pub fn new() -> Result<Self> {
         let mut secret = Zeroizing::new([0; 32]);
         SystemRandom::new()
             .fill(secret.as_mut())
@@ -46,7 +45,6 @@ impl Sessions {
             sequence: AtomicU64::new(0),
             started: Instant::now(),
             epoch: unix_seconds()?,
-            ttl,
             cookie_name: Cow::Borrowed(COOKIE_NAME),
         })
     }
@@ -56,21 +54,31 @@ impl Sessions {
         self
     }
 
-    pub fn issue(&self, generation: u64, user: Option<&str>) -> Result<(HeaderValue, u64)> {
-        let (token, expires) = self.issue_token(generation, user)?;
+    pub fn issue(
+        &self,
+        generation: u64,
+        user: Option<&str>,
+        ttl: u64,
+    ) -> Result<(HeaderValue, u64)> {
+        let (token, expires) = self.issue_token(generation, user, ttl)?;
         let cookie = format!(
-            "{}={token}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Lax",
-            self.cookie_name, self.ttl
+            "{}={token}; Path=/; Max-Age={ttl}; Secure; HttpOnly; SameSite=Lax",
+            self.cookie_name
         );
         Ok((HeaderValue::from_str(&cookie)?, expires))
     }
 
     /// A session for `user`, the person whose key approved it, or for nobody
-    /// when the key's allowlist entry names no one.
-    pub fn issue_token(&self, generation: u64, user: Option<&str>) -> Result<(String, u64)> {
+    /// when the key's allowlist entry names no one. It lasts `ttl` seconds.
+    pub fn issue_token(
+        &self,
+        generation: u64,
+        user: Option<&str>,
+        ttl: u64,
+    ) -> Result<(String, u64)> {
         let user = user.unwrap_or_default().as_bytes();
         anyhow::ensure!(user.len() <= MAX_USER_LEN, "session user name is too long");
-        let expires = self.now() + self.ttl;
+        let expires = self.now() + ttl;
         let sequence = self
             .sequence
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |num| {

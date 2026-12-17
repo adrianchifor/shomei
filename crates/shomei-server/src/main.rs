@@ -104,7 +104,16 @@ async fn main() -> Result<()> {
     let https = listen(https_bind).context("bind HTTPS listener")?;
     let generation = auth.subscribe_generation();
     let reloader = tokio::spawn(reload_identities(auth));
-    let header_reloader = tokio::spawn(reload_user_headers(state.user_header_files()));
+    let header_reloader = tokio::spawn(reload_user_tables(
+        "user headers",
+        state.user_header_files(),
+        config::UserHeaders::reload,
+    ));
+    let ttl_reloader = tokio::spawn(reload_user_tables(
+        "user TTLs",
+        state.user_ttls_file().into_iter().collect(),
+        config::UserTtls::reload,
+    ));
     eprintln!("HTTPS listening on {}", https.local_addr()?);
     if let Some((listener, _, _)) = &tcp {
         eprintln!("mTLS listening on {}", listener.local_addr()?);
@@ -121,6 +130,7 @@ async fn main() -> Result<()> {
     }
     reloader.abort();
     header_reloader.abort();
+    ttl_reloader.abort();
     Ok(())
 }
 
@@ -191,7 +201,12 @@ async fn reload_identities(auth: Arc<auth::Auth>) {
     }
 }
 
-async fn reload_user_headers(tables: Vec<config::UserHeaders>) {
+/// Reads each table's file again every second, as `reload` does for one.
+async fn reload_user_tables<T: Clone + Send + 'static>(
+    what: &'static str,
+    tables: Vec<T>,
+    reload: fn(&T) -> Result<bool>,
+) {
     if tables.is_empty() {
         return;
     }
@@ -203,11 +218,11 @@ async fn reload_user_headers(tables: Vec<config::UserHeaders>) {
         timer.tick().await;
         for (table, last_error) in tables.iter().zip(&mut last_errors) {
             let reloading = table.clone();
-            let result = tokio::task::spawn_blocking(move || reloading.reload()).await;
+            let result = tokio::task::spawn_blocking(move || reload(&reloading)).await;
             let error = match result {
                 Ok(Ok(changed)) => {
                     if changed {
-                        eprintln!("Reloaded user headers");
+                        eprintln!("Reloaded {what}");
                     }
                     *last_error = None;
                     continue;
@@ -216,7 +231,7 @@ async fn reload_user_headers(tables: Vec<config::UserHeaders>) {
                 Err(error) => error.to_string(),
             };
             if last_error.as_ref() != Some(&error) {
-                eprintln!("User headers reload failed, keeping the last valid file: {error}");
+                eprintln!("Reload of {what} failed, keeping the last valid file: {error}");
                 *last_error = Some(error);
             }
         }

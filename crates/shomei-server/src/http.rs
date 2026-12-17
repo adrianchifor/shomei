@@ -52,7 +52,7 @@ use webauthn_rs::prelude::{CredentialID, PublicKeyCredential};
 use crate::{
     Capacity, Slot, accept_tls,
     auth::{ApiError, Asking, Auth, Grant, SignedChallenge, User},
-    config::{Config, Endpoint, HttpUpstreamConfig, ProtectedPath, UserHeaders},
+    config::{Config, Endpoint, HttpUpstreamConfig, ProtectedPath, UserHeaders, UserTtl, UserTtls},
     session::{Sessions, session_value},
     tailscale::TailscaleSsh,
     tls::csr_key,
@@ -81,6 +81,8 @@ pub struct App {
     ticket_limit: usize,
     forward: Option<ForwardAccess>,
     tailscale: Option<TailscaleSsh>,
+    session_ttl: u64,
+    user_ttls: UserTtls,
     auth_workers: Arc<Semaphore>,
     http_requests: Capacity,
     pub(crate) connections: Capacity,
@@ -91,7 +93,6 @@ struct ForwardAccess {
     gateway: Arc<crate::forward::Gateway>,
     endpoint: String,
     http_sessions: Vec<Sessions>,
-    http_ttl: u64,
     requests: Capacity,
 }
 
@@ -149,6 +150,12 @@ fn state_with_auth(
     auth: Auth,
     forward: Option<Arc<crate::forward::Gateway>>,
 ) -> Result<Arc<App>> {
+    let user_ttls = UserTtls::parse(&config)?;
+    // The file must be there and valid for the gateway to start.
+    if let Some(path) = user_ttls.file().filter(|path| !path.exists()) {
+        anyhow::bail!("missing user TTLs file {}", path.display());
+    }
+    user_ttls.reload()?;
     let forwarding = config.forwarding;
     let http_forwarding = forwarding && config.http_forwarding;
     let allow_unlisted_host = !forwarding && config.http_upstream_count() == 1;
@@ -161,7 +168,7 @@ fn state_with_auth(
     }
     let mut upstreams = HashMap::new();
     let sessions = |host: &Endpoint| -> Result<Sessions> {
-        let sessions = Sessions::new(config.session_ttl_seconds)?;
+        let sessions = Sessions::new()?;
         Ok(if *host == canonical {
             sessions
         } else {
@@ -305,7 +312,7 @@ fn state_with_auth(
                     gateway
                         .scopes
                         .keys()
-                        .map(|_| Sessions::new(config.session_ttl_seconds))
+                        .map(|_| Sessions::new())
                         .collect::<Result<Vec<_>>>()?
                 } else {
                     Vec::new()
@@ -320,7 +327,6 @@ fn state_with_auth(
                     ),
                     gateway,
                     http_sessions,
-                    http_ttl: config.session_ttl_seconds,
                 })
             })
             .transpose()?,
@@ -336,6 +342,8 @@ fn state_with_auth(
                 )
             })
             .transpose()?,
+        session_ttl: config.session_ttl_seconds,
+        user_ttls,
         auth_workers: Arc::new(Semaphore::new(config.limits.auth_workers)),
         http_requests: Capacity::new(config.limits.http_requests, config.limits.per_ip_percent),
         https_tunnels: connections.with_slots(config.limits.https_connections),
@@ -344,6 +352,30 @@ fn state_with_auth(
 }
 
 impl App {
+    /// The lifetimes `user_ttls` gives `user` in place of the gateway's own.
+    fn user_ttl(&self, user: &User) -> UserTtl {
+        self.user_ttls.get(user.as_deref())
+    }
+
+    /// The table of user lifetimes, if it is read from a file.
+    pub(crate) fn user_ttls_file(&self) -> Option<UserTtls> {
+        self.user_ttls.file().map(|_| self.user_ttls.clone())
+    }
+
+    /// How long an HTTP session approved by `user` lasts.
+    fn session_ttl(&self, user: &User) -> u64 {
+        self.user_ttl(user)
+            .session_ttl_seconds
+            .unwrap_or(self.session_ttl)
+    }
+
+    /// How long an mTLS certificate approved by `user` lasts.
+    fn tcp_cert_ttl(&self, forward: &ForwardAccess, user: &User) -> u64 {
+        self.user_ttl(user)
+            .tcp_cert_ttl_seconds
+            .unwrap_or(forward.gateway.tcp.cert_ttl_seconds)
+    }
+
     /// The user header tables that are read from a file, each one once.
     pub(crate) fn user_header_files(&self) -> Vec<UserHeaders> {
         let mut files: Vec<UserHeaders> = Vec::new();
@@ -840,7 +872,11 @@ async fn complete_login(
             .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown HTTP upstream"))?;
         let (cookie, _) = site
             .sessions
-            .issue(ticket.generation, ticket.user.as_deref())
+            .issue(
+                ticket.generation,
+                ticket.user.as_deref(),
+                app.session_ttl(&ticket.user),
+            )
             .map_err(ApiError::internal)?;
         let ticket = tickets.remove(&key).expect("ticket held under lock");
         (ticket, cookie)
@@ -1324,7 +1360,7 @@ async fn login_finish(
                     .ok_or_else(|| ApiError::internal("missing HTTP upstream"))?
                     .sessions;
                 let (cookie, expires_at) = session
-                    .issue(generation, user.as_deref())
+                    .issue(generation, user.as_deref(), app.session_ttl(&user))
                     .map_err(ApiError::internal)?;
                 Ok((
                     [(SET_COOKIE, cookie)],
@@ -1390,7 +1426,7 @@ async fn login_finish(
                     .issuer
                     .issue(
                         &key,
-                        forward.gateway.tcp.cert_ttl_seconds,
+                        app.tcp_cert_ttl(forward, &user),
                         generation,
                         crate::forward::FIXED_TCP_GRANT,
                     )
@@ -1417,12 +1453,7 @@ async fn login_finish(
                 let certificate = forward
                     .gateway
                     .issuer
-                    .issue(
-                        &key,
-                        forward.gateway.tcp.cert_ttl_seconds,
-                        generation,
-                        scope,
-                    )
+                    .issue(&key, app.tcp_cert_ttl(forward, &user), generation, scope)
                     .map_err(ApiError::internal)?;
                 Ok(Json(serde_json::json!({
                     "certificate_pem": certificate.certificate_pem,
@@ -1448,7 +1479,7 @@ async fn login_finish(
                     .get(scope)
                     .ok_or_else(|| ApiError::internal("missing forward sessions"))?;
                 let (token, expires_at) = sessions
-                    .issue_token(generation, None)
+                    .issue_token(generation, None, app.session_ttl(&user))
                     .map_err(ApiError::internal)?;
                 Ok(Json(serde_json::json!({
                     "proxy_session": format!("{name}.{token}"),
@@ -1584,17 +1615,18 @@ async fn tailscale_approve(
         .try_acquire()
         .map_err(|_| TAILSCALE_BUSY)?;
     let device = tailscale_device(tailscale, peer).await?;
-    let (generation, device) = auth_work(app.clone(), move |app| {
+    let (generation, device, ttl) = auth_work(app.clone(), move |app| {
         let (grant, generation, user) = approval(app)?;
         if !matches!(grant, Grant::Tailscale(approved) if approved == device) {
             return Err(TAILSCALE_OTHER_DEVICE);
         }
         // People approve their own devices: the key's user in the allowlist
         // is the login the device's owner has on the tailnet.
-        if !user.is_some_and(|user| device.owned_by(&user)) {
+        if !user.as_deref().is_some_and(|user| device.owned_by(user)) {
             return Err(TAILSCALE_OTHER_USER);
         }
-        Ok((generation, device))
+        let ttl = app.user_ttl(&user).tailscale_ssh_ttl_seconds;
+        Ok((generation, device, ttl))
     })
     .await?;
     let authorization = tailscale
@@ -1603,7 +1635,7 @@ async fn tailscale_approve(
         .map_err(tailscale_api_error)?;
     check_generation(app, generation)?;
     let expires_at = tailscale
-        .approve(&device, authorization)
+        .approve(&device, authorization, ttl)
         .await
         .map_err(tailscale_api_error)?;
     Ok(Json(serde_json::json!({ "expires_at": expires_at })))
@@ -1718,7 +1750,7 @@ pub(crate) async fn approve_forward_http(
     }
     let signed = decode_assertion(token).map_err(|_| required)?;
     auth_work(app, move |app| {
-        let (grant, generation, _) = app.auth.finish_login(signed)?;
+        let (grant, generation, user) = app.auth.finish_login(signed)?;
         let Grant::ForwardHttp { scope } = grant else {
             return Err(ApiError(
                 StatusCode::UNAUTHORIZED,
@@ -1726,11 +1758,11 @@ pub(crate) async fn approve_forward_http(
             ));
         };
         check_generation(app, generation)?;
-        let forward = app
-            .forward
-            .as_ref()
-            .ok_or_else(|| ApiError::internal("missing forward proxy"))?;
-        Ok((scope, generation, Duration::from_secs(forward.http_ttl)))
+        Ok((
+            scope,
+            generation,
+            Duration::from_secs(app.session_ttl(&user)),
+        ))
     })
     .await
     .map_err(|error| {
@@ -1871,7 +1903,7 @@ async fn reverse(
                 } else {
                     upstream
                         .sessions
-                        .issue(generation, user.as_deref())
+                        .issue(generation, user.as_deref(), app.session_ttl(&user))
                         .map(|(cookie, _)| Some(cookie))
                         .map_err(ApiError::internal)
                 };

@@ -254,12 +254,29 @@ impl TailscaleSsh {
         Ok(authorization)
     }
 
-    pub async fn approve(&self, device: &Device, authorization: HeaderValue) -> Result<u64> {
-        timeout(self.api_timeout, self.set_attribute(device, authorization)).await?
+    /// Approves `device` for `ttl_seconds`, or for the gateway's own
+    /// `ttl_seconds` when its owner has no lifetime of their own.
+    pub async fn approve(
+        &self,
+        device: &Device,
+        authorization: HeaderValue,
+        ttl_seconds: Option<u64>,
+    ) -> Result<u64> {
+        let ttl = ttl_seconds.unwrap_or(self.ttl_seconds);
+        timeout(
+            self.api_timeout,
+            self.set_attribute(device, authorization, ttl),
+        )
+        .await?
     }
 
-    async fn set_attribute(&self, device: &Device, authorization: HeaderValue) -> Result<u64> {
-        let expiry = OffsetDateTime::now_utc() + time::Duration::seconds(self.ttl_seconds as i64);
+    async fn set_attribute(
+        &self,
+        device: &Device,
+        authorization: HeaderValue,
+        ttl_seconds: u64,
+    ) -> Result<u64> {
+        let expiry = OffsetDateTime::now_utc() + time::Duration::seconds(ttl_seconds as i64);
         let body = json!({ "value": true, "expiry": expiry.format(&Rfc3339)? });
         let path = format!(
             "/api/v2/device/{}/attributes/{}",

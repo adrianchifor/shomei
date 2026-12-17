@@ -117,6 +117,16 @@ Use `user_headers_file = "/etc/shomei/user-headers.toml"` in place of `[user_hea
 
 With `protected_paths`, only requests to protected paths carry the headers. Omit `protected_paths` to identify the user on every request. A key with no user in the allowlist is approved as before and sends no header. [Details](README.md#tell-the-upstream-who-approved)
 
+### Set lifetimes per user
+
+Add `[user_ttls."USER"]` to give one user lifetimes in place of the gateway's, with `USER` as the allowlist names them in `user::token`. `session_ttl_seconds` replaces the top-level `session_ttl_seconds` for reverse and forward HTTP sessions, `tcp_cert_ttl_seconds` replaces `tcp.cert_ttl_seconds` for `shomei ssh`, `connect` and `mtls` certificates, and `tailscale_ssh_ttl_seconds` replaces `tailscale_ssh.ttl_seconds`. Each is optional, 1 to 432000 seconds. Other users, and keys with no user, keep the gateway's lifetimes, and protected paths keep their own reuse times. Use `user_ttls_file = "/etc/shomei/user-ttls.toml"` in place of `[user_ttls]` to change lifetimes without a restart. The file holds one table per user, such as `["alice@example.com"]` with `session_ttl_seconds = 28800` under it. Replace it atomically and the gateway reloads it. A new lifetime applies to the next approval, and open sessions and certificates keep the one they were given. [Details](README.md#set-lifetimes-per-user)
+
+```toml
+[user_ttls."alice@example.com"]
+session_ttl_seconds = 28800
+tcp_cert_ttl_seconds = 3600
+```
+
 To match the pages to a product, set any of `title`, `logo`, and `background` under `[ui]`. `title` replaces "Shomei auth proxy" as the sign-in page's heading and tab title. `logo` is a PNG file of up to 1 MiB that replaces the seal on the sign-in page, the approval prompt, and the page icon. `background` is a color such as `#f4f1ea`; the text switches between light and dark to stay readable on it. The key prompt's own wording and the link to the source stay as they are.
 
 For a custom WebAuthn client, `POST {}` as JSON to `/_shomei/api/auth/start`. A client that knows which enrolled key it holds can send `{"credential": "<credential ID, base64url>"}`: the challenge then lists that key and the others of its user, not every enrolled key. Pass the returned `publicKey` options to `navigator.credentials.get` after decoding the challenge and credential IDs. Serialize the result as WebAuthn JSON. Submit `{challenge_id, credential}` to `/_shomei/api/auth/finish` to create a session, or send that JSON as base64url without padding in `Authorization: Shomei <assertion>` on the intended upstream request. Each challenge can be used once. [WebAuthn helper](assets/webauthn.js)
