@@ -82,6 +82,7 @@ A gateway run without Docker raises its soft limit on open files to the hard lim
 | `protected_paths` | Require approval for selected reverse-proxy paths and leave others public. |
 | `user_header`, `[user_headers]`, `user_headers_file` | Tell the upstream who approved a request. [Details](#tell-the-upstream-who-approved) |
 | `protected_session_ttl_seconds` | Default session lifetime for protected paths. Defaults to `0` for one approval per request. |
+| `[user_ttls."USER"]`, `user_ttls_file` | Session, certificate, and Tailscale SSH lifetimes for one user. [Details](#set-lifetimes-per-user) |
 | `tcp.upstream` | Fixed TCP host and port. Set `tcp.ssh_host` to the alias used by `shomei ssh`. |
 | `[tcp_upstreams]` | Named reverse TCP targets keyed by client-facing host and port. |
 | `tcp.bind`, `tcp.public_port` | Shared mTLS listener and advertised port. Default to port 9443. |
@@ -152,6 +153,41 @@ The gateway reloads the file when it changes, and the new headers apply to sessi
 The gateway removes these headers from every incoming request before it sets them, so a client cannot claim to be someone. It removes their spellings with underscores in place of dashes too, such as `X_Forwarded_User`, which some application stacks read as the same header. A request nobody approved reaches the upstream without them. So does every request to a public path beside `protected_paths`, even one that carries an approval, and a request approved with a key whose entry names no one. Omit `protected_paths` when the application needs the user on every request. Changing the user of a key ends its sessions. The application must accept these headers from the gateway only, so keep its listener private.
 
 A header name that leaves `[user_headers]` or the file is still removed until the gateway restarts, and after that clients can set it. Before you remove the last use of a header that the application trusts, stop the application trusting it, or keep an entry that sets it.
+
+### Set lifetimes per user
+
+Every user gets the gateway's lifetimes unless `[user_ttls]` gives them their own. Name the user as the allowlist does, in `user::token`, and set any of the three lifetimes. Each one replaces the gateway setting it is named after, for approvals by that user's keys.
+
+```toml
+session_ttl_seconds = 600
+
+[tcp]
+cert_ttl_seconds = 300
+
+[user_ttls."alice@example.com"]
+session_ttl_seconds = 28800
+tcp_cert_ttl_seconds = 3600
+```
+
+| Setting | Replaces | Applies to |
+| --- | --- | --- |
+| `session_ttl_seconds` | `session_ttl_seconds` | Browser and curl sessions on reverse sites, forward HTTP sessions, and the tunnel a one-use forward assertion opens. |
+| `tcp_cert_ttl_seconds` | `tcp.cert_ttl_seconds` | mTLS certificates for `shomei ssh`, `shomei connect`, and `shomei mtls`. |
+| `tailscale_ssh_ttl_seconds` | `tailscale_ssh.ttl_seconds` | How long the user's device stays approved for direct Tailscale SSH. |
+
+Each is 1 to 432000 seconds (5 days), and can be shorter or longer than the gateway's. A setting for something the gateway does not issue, such as `tailscale_ssh_ttl_seconds` without `[tailscale_ssh]`, is a configuration error. Protected paths keep their own reuse times for every user. User names match exactly, case included, and a key whose allowlist entry names no one gets the gateway's lifetimes.
+
+To change lifetimes without a restart, which would end every session, keep them in a file and name it in `user_ttls_file` in place of `[user_ttls]`. The file holds one table per user.
+
+```toml
+["alice@example.com"]
+session_ttl_seconds = 28800
+tcp_cert_ttl_seconds = 3600
+```
+
+The gateway reloads the file when it changes. A file that fails to parse or holds an invalid lifetime is logged and the last valid one stays in effect. Deleting the file returns every user to the gateway's lifetimes. The file must exist when the gateway starts.
+
+A lifetime is fixed when the approval is given, so a change applies to the next approval and leaves open sessions, certificates, and Tailscale approvals as they were. To end a user's access early, change or remove their keys in the allowlist, which ends their sessions and certificates, and remove the device's attribute in Tailscale.
 
 ### Add a browser approval overlay
 

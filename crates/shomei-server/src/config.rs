@@ -53,6 +53,9 @@ pub struct Config {
     #[serde(default = "session_ttl")]
     pub session_ttl_seconds: u64,
     #[serde(default)]
+    pub user_ttls: UserTtlTable,
+    pub user_ttls_file: Option<PathBuf>,
+    #[serde(default)]
     pub tcp: TcpConfig,
     pub tailscale_ssh: Option<TailscaleSshConfig>,
     #[serde(default)]
@@ -74,10 +77,163 @@ pub struct HttpUpstreamConfig {
     pub user_headers_file: Option<PathBuf>,
 }
 
+/// The lifetimes one user gets in place of the gateway's own. Each replaces
+/// the setting it is named after, for approvals by that user's keys.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserTtl {
+    /// In place of `session_ttl_seconds`.
+    pub session_ttl_seconds: Option<u64>,
+    /// In place of `tcp.cert_ttl_seconds`.
+    pub tcp_cert_ttl_seconds: Option<u64>,
+    /// In place of `tailscale_ssh.ttl_seconds`.
+    pub tailscale_ssh_ttl_seconds: Option<u64>,
+}
+
+/// `user_ttls` as written: user name, then that user's lifetimes.
+pub type UserTtlTable = BTreeMap<String, UserTtl>;
+
+/// The lifetimes that users have in place of the gateway's own.
+#[derive(Clone)]
+pub struct UserTtls {
+    file: Option<PathBuf>,
+    /// Each setting of [`UserTtl`] by name, and whether this gateway issues
+    /// what it is a lifetime for.
+    offered: [(&'static str, bool); 3],
+    table: Arc<RwLock<UserTtlValues>>,
+}
+
+/// What `user_ttls` or the file at `user_ttls_file` last said.
+#[derive(Default)]
+struct UserTtlValues {
+    users: HashMap<String, UserTtl>,
+    digest: Option<[u8; 32]>,
+}
+
+impl UserTtls {
+    /// The lifetimes in `user_ttls`, or none until [`reload`](Self::reload)
+    /// has read the file at `user_ttls_file`.
+    pub fn parse(config: &Config) -> Result<Self> {
+        ensure!(
+            config.user_ttls.is_empty() || config.user_ttls_file.is_none(),
+            "set user_ttls or user_ttls_file, not both"
+        );
+        let ttls = Self {
+            file: config.user_ttls_file.clone(),
+            offered: [
+                (
+                    "session_ttl_seconds",
+                    config.http_upstream_count() != 0
+                        || (config.forwarding && config.http_forwarding),
+                ),
+                ("tcp_cert_ttl_seconds", config.tcp_enabled()),
+                ("tailscale_ssh_ttl_seconds", config.tailscale_ssh.is_some()),
+            ],
+            table: Arc::default(),
+        };
+        ttls.replace(&config.user_ttls, None)?;
+        Ok(ttls)
+    }
+
+    fn replace(&self, entries: &UserTtlTable, digest: Option<[u8; 32]>) -> Result<()> {
+        for (user, ttl) in entries {
+            ensure!(
+                shomei_core::is_user_name(user),
+                "invalid user name {user:?} in user TTLs"
+            );
+            let set = [
+                ttl.session_ttl_seconds,
+                ttl.tcp_cert_ttl_seconds,
+                ttl.tailscale_ssh_ttl_seconds,
+            ];
+            for ((name, offered), seconds) in self.offered.into_iter().zip(set) {
+                let Some(seconds) = seconds else { continue };
+                ensure!(
+                    (1..=MAX_TTL_SECONDS).contains(&seconds),
+                    "{name} for user {user:?} must be 1 to {MAX_TTL_SECONDS} seconds"
+                );
+                // A lifetime for something the gateway does not offer is a mistake.
+                ensure!(
+                    offered,
+                    "{name} is set for user {user:?}, but this gateway does not issue it"
+                );
+            }
+        }
+        let mut table = self
+            .table
+            .write()
+            .map_err(|_| anyhow::anyhow!("user TTL table poisoned"))?;
+        table.users = entries
+            .iter()
+            .map(|(user, ttl)| (user.clone(), *ttl))
+            .collect();
+        table.digest = digest;
+        Ok(())
+    }
+
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    /// Reads `user_ttls_file` again if it changed, and reports whether it
+    /// had. An invalid file is an error and leaves the last table in place. A
+    /// missing file empties the table, as its operator removed every entry.
+    pub fn reload(&self) -> Result<bool> {
+        let Some(path) = &self.file else {
+            return Ok(false);
+        };
+        let contents = read_user_table(path, "user TTLs")?;
+        let digest = shomei_core::sha256(contents.as_bytes());
+        let current = self
+            .table
+            .read()
+            .map_err(|_| anyhow::anyhow!("user TTL table poisoned"))?
+            .digest;
+        if current == Some(digest) {
+            return Ok(false);
+        }
+        let entries: UserTtlTable = toml::from_str(&contents)
+            .with_context(|| format!("parse user TTLs file {}", path.display()))?;
+        self.replace(&entries, Some(digest))?;
+        Ok(true)
+    }
+
+    /// What `user` has in place of the gateway's lifetimes.
+    pub fn get(&self, user: Option<&str>) -> UserTtl {
+        // A poisoned table still holds the last lifetimes it was given.
+        let table = self.table.read().unwrap_or_else(|table| table.into_inner());
+        user.and_then(|user| table.users.get(user))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+/// The contents of a per-user table file that is read again as it changes,
+/// or nothing when the file is gone.
+fn read_user_table(path: &Path, what: &str) -> Result<String> {
+    let mut contents = String::new();
+    match fs::File::open(path) {
+        Ok(file) => {
+            file.take(MAX_USER_TABLE_BYTES + 1)
+                .read_to_string(&mut contents)
+                .with_context(|| format!("read {what} file {}", path.display()))?;
+            ensure!(
+                contents.len() as u64 <= MAX_USER_TABLE_BYTES,
+                "{what} file exceeds size limit"
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("open {what} file {}", path.display()));
+        }
+    }
+    Ok(contents)
+}
+
 /// `user_headers` as written: user name, then header name, then its value.
 pub type UserHeaderTable = BTreeMap<String, BTreeMap<String, String>>;
 
-const MAX_USER_HEADERS_BYTES: u64 = 1024 * 1024;
+const MAX_USER_TABLE_BYTES: u64 = 1024 * 1024;
 
 /// The request headers that tell an upstream who approved a request.
 #[derive(Clone)]
@@ -214,23 +370,7 @@ impl UserHeaders {
         let Some(path) = &self.file else {
             return Ok(false);
         };
-        let mut contents = String::new();
-        match fs::File::open(path) {
-            Ok(file) => {
-                file.take(MAX_USER_HEADERS_BYTES + 1)
-                    .read_to_string(&mut contents)
-                    .with_context(|| format!("read user headers file {}", path.display()))?;
-                ensure!(
-                    contents.len() as u64 <= MAX_USER_HEADERS_BYTES,
-                    "user headers file exceeds size limit"
-                );
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("open user headers file {}", path.display()));
-            }
-        }
+        let contents = read_user_table(path, "user headers")?;
         let digest = shomei_core::sha256(contents.as_bytes());
         let current = self
             .table
@@ -458,6 +598,7 @@ impl Config {
             !config.forwarding || !config.scopes.is_empty(),
             "forwarding requires at least one destination scope"
         );
+        UserTtls::parse(&config)?;
         crate::forward::validate_scopes(&config.scopes)?;
         let port = config.origin.port_or_known_default();
         let canonical = Endpoint::parse(
@@ -818,6 +959,65 @@ protected_paths = ["/api/deploy"]
             config.replace("[\"/api/deploy\"]", "[\"/api//deploy\"]"),
             config.replace("[\"/api/deploy\"]", "[\"/_SHOMEI\"]"),
             config.replace("http_upstream = \"http://app:8080\"", ""),
+        ] {
+            fs::write(&file, invalid).unwrap();
+            assert!(Config::load(&file).is_err());
+        }
+    }
+
+    #[test]
+    fn user_ttls_name_valid_users_and_lifetimes_the_gateway_issues() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shomei.toml");
+        let config = r#"
+origin = "https://localhost:8443"
+tls_cert = "tls.pem"
+tls_key = "tls-key.pem"
+state_dir = "state"
+identities_file = "identities"
+http_upstream = "http://app:8080"
+
+[tcp]
+upstream = "sshd:22"
+
+[user_ttls."alice@example.com"]
+session_ttl_seconds = 28800
+tcp_cert_ttl_seconds = 3600
+
+[user_ttls."bob@example.com"]
+"#;
+        fs::write(&file, config).unwrap();
+        let loaded = Config::load(&file).unwrap();
+        let alice = loaded.user_ttls["alice@example.com"];
+        assert_eq!(alice.session_ttl_seconds, Some(28800));
+        assert_eq!(alice.tcp_cert_ttl_seconds, Some(3600));
+        assert_eq!(alice.tailscale_ssh_ttl_seconds, None);
+        // A file in place of the table is read when the gateway starts.
+        let (table, _) = config.split_once("[user_ttls.").unwrap();
+        fs::write(
+            &file,
+            table.replace(
+                "http_upstream =",
+                "user_ttls_file = \"ttls.toml\"\nhttp_upstream =",
+            ),
+        )
+        .unwrap();
+        assert!(Config::load(&file).is_ok());
+        for invalid in [
+            config.replace("28800", "0"),
+            config.replace("3600", "432001"),
+            config.replace("alice@example.com", "alice example"),
+            config.replace("tcp_cert_ttl_seconds", "ssh_ttl_seconds"),
+            config.replace(
+                "http_upstream =",
+                "user_ttls_file = \"ttls.toml\"\nhttp_upstream =",
+            ),
+            // Nothing here issues these.
+            config.replace("tcp_cert_ttl_seconds", "tailscale_ssh_ttl_seconds"),
+            config.replace("upstream = \"sshd:22\"", ""),
+            config
+                .replace("http_upstream = \"http://app:8080\"", "")
+                .replace("[tcp]", "[tcp]\nssh_host = \"deploy\""),
         ] {
             fs::write(&file, invalid).unwrap();
             assert!(Config::load(&file).is_err());

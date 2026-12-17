@@ -129,6 +129,8 @@ async fn gateway(upstream: Router, limits: Limits) -> Gateway {
         user_headers: Default::default(),
         user_headers_file: None,
         session_ttl_seconds: 60,
+        user_ttls: Default::default(),
+        user_ttls_file: None,
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
         limits,

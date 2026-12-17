@@ -42,6 +42,10 @@ session_ttl_seconds = 600
 # roles needs no restart. It holds one table per user, such as ["alice@example.com"] with
 # X-Forwarded-Roles = "admin,deploy" under it. Use this or [user_headers] below, not both.
 # user_headers_file = "/etc/shomei/user-headers.toml"
+# Lifetimes per user, read from this file and reloaded when it changes, so that a change needs
+# no restart. It holds one table per user, such as ["alice@example.com"], with the settings
+# of [user_ttls] below under it. Use this or [user_ttls], not both.
+# user_ttls_file = "/etc/shomei/user-ttls.toml"
 
 # Forward requests for destinations that are not reverse sites, within the [scopes] below.
 forwarding = false
@@ -63,6 +67,16 @@ forwarding = false
 # additional reverse site, write [http_upstreams.user_headers."alice@example.com"] below it.
 # [user_headers."alice@example.com"]
 # X-Forwarded-Roles = "admin,deploy"
+
+# Lifetimes for one user in place of the gateway's own, by the user named in the key's
+# allowlist entry (`user::token`). Each setting is optional, 1 to 432000 seconds (5 days), and
+# replaces the one it is named after: session_ttl_seconds for browser and forward HTTP
+# sessions, tcp.cert_ttl_seconds for `shomei ssh` and `shomei connect` certificates, and
+# tailscale_ssh.ttl_seconds for direct Tailscale SSH. Everyone else keeps the gateway's.
+# [user_ttls."alice@example.com"]
+# session_ttl_seconds = 28800
+# tcp_cert_ttl_seconds = 3600
+# tailscale_ssh_ttl_seconds = 3600
 
 # Named TCP routes on the mTLS listener: the name clients ask for, and where it goes.
 # [tcp_upstreams]

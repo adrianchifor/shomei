@@ -58,6 +58,8 @@ async fn http_forward_requires_signed_approvals_or_scoped_sessions() {
         user_headers: Default::default(),
         user_headers_file: None,
         session_ttl_seconds: 60,
+        user_ttls: Default::default(),
+        user_ttls_file: None,
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
         limits: Default::default(),
@@ -475,6 +477,8 @@ async fn selective_paths_require_fresh_approval_and_other_paths_are_public() {
         user_headers: Default::default(),
         user_headers_file: None,
         session_ttl_seconds: 60,
+        user_ttls: Default::default(),
+        user_ttls_file: None,
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
         limits: Default::default(),
@@ -490,7 +494,7 @@ async fn selective_paths_require_fresh_approval_and_other_paths_are_public() {
     let state = state_with_auth(config, auth, None).unwrap();
     let (cookie, _) = state.upstreams[&state.canonical]
         .sessions
-        .issue(state.auth.generation(), None)
+        .issue(state.auth.generation(), None, 600)
         .unwrap();
     let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
     let router = routes(state);
@@ -1661,6 +1665,16 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
         user_headers: Default::default(),
         user_headers_file: None,
         session_ttl_seconds: 60,
+        // User names are matched as written, so this is not `alice`'s entry.
+        user_ttls: [(
+            "ALICE@example.test".to_owned(),
+            UserTtl {
+                tailscale_ssh_ttl_seconds: Some(60),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        user_ttls_file: None,
         tcp: TcpConfig::default(),
         tailscale_ssh: Some(TailscaleSshConfig {
             target: None,
@@ -1870,6 +1884,16 @@ async fn tailscale_approval_is_single_use_and_bound_to_the_calling_device() {
         StatusCode::UNAUTHORIZED
     );
     assert!(written.try_recv().is_err());
+
+    // A user with a lifetime of their own is approved for that long.
+    name_key(&state, &identities, Some("ALICE@example.test"));
+    let answer = signed_answer(&signer, &json_body(begin().await).await, 10);
+    let now = crate::tls::unix_seconds().unwrap();
+    let approved = send_as(FINISH, answer, LOCAL).await;
+    assert_eq!(approved.status(), StatusCode::OK);
+    let expiry = json_body(approved).await["expires_at"].as_u64().unwrap();
+    assert!((now + 60..=now + 65).contains(&expiry));
+    assert_eq!(written.try_recv().unwrap()["value"], true);
     api_server.abort();
     local_server.abort();
 }
@@ -1973,6 +1997,8 @@ async fn tailscale_approval_rejects_the_gateway_and_bounds_api_calls() {
         user_headers: Default::default(),
         user_headers_file: None,
         session_ttl_seconds: 60,
+        user_ttls: Default::default(),
+        user_ttls_file: None,
         tcp: TcpConfig::default(),
         tailscale_ssh: Some(TailscaleSshConfig {
             target: Some(TARGET.into()),
@@ -2138,6 +2164,8 @@ async fn approves_one_request(u2f: bool) {
         user_headers: Default::default(),
         user_headers_file: None,
         session_ttl_seconds: 60,
+        user_ttls: Default::default(),
+        user_ttls_file: None,
         tcp: TcpConfig::default(),
         tailscale_ssh: None,
         limits: Default::default(),
@@ -3424,4 +3452,165 @@ async fn a_client_address_holds_at_most_its_share_of_handshakes() {
     for server in servers {
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn a_users_own_lifetimes_replace_the_gateways_for_sessions_and_certificates() {
+    const START: &str = "/_shomei/api/auth/start";
+    const FINISH: &str = "/_shomei/api/auth/finish";
+    let dir = tempfile::tempdir().unwrap();
+    let identities = dir.path().join("identities");
+    let file = dir.path().join("shomei.toml");
+    let config = format!(
+        r#"
+        origin = "https://localhost:8443"
+        tls_cert = "unused"
+        tls_key = "unused"
+        state_dir = {:?}
+        identities_file = {identities:?}
+        http_upstream = "http://127.0.0.1:9"
+        session_ttl_seconds = 60
+        forwarding = true
+
+        [tcp]
+        upstream = "sshd:22"
+        cert_ttl_seconds = 120
+
+        [scopes.fleet]
+        cidrs = ["10.2.0.0/16"]
+        ports = [22]
+
+        [user_ttls."alice@example.test"]
+        session_ttl_seconds = 7200
+        tcp_cert_ttl_seconds = 30
+
+        [user_ttls."carol@example.test"]
+        tcp_cert_ttl_seconds = 900
+    "#,
+        dir.path()
+    );
+    std::fs::write(&file, config).unwrap();
+    let mut config = Config::load(&file).unwrap();
+    let (auth, signer) = test_auth(
+        &config.origin,
+        &config.state_dir,
+        &identities,
+        &config.limits,
+        false,
+    );
+    let tcp = std::mem::take(&mut config.tcp);
+    let scopes = std::mem::take(&mut config.scopes);
+    let gateway = Arc::new(forward::Gateway::new(tcp, scopes, 16).unwrap());
+    let state = state_with_auth(config, auth, Some(gateway)).unwrap();
+    let router = routes(state.clone());
+    let csr = CertificateParams::default()
+        .serialize_request(&KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap())
+        .unwrap()
+        .pem()
+        .unwrap();
+
+    let mut counter = 0;
+    // (user, session lifetime, certificate lifetime)
+    for (user, session, certificate) in [
+        (Some("alice@example.test"), 7200, 30),
+        (Some("carol@example.test"), 60, 900),
+        (Some("bob@example.test"), 60, 120),
+        // The table names people as the allowlist does, case included.
+        (Some("Alice@example.test"), 60, 120),
+        (None, 60, 120),
+    ] {
+        name_key(&state, &identities, user);
+        let mut approve = async |body: Value| {
+            counter += 1;
+            let start = send(&router, post_json(START, body)).await;
+            assert_eq!(start.status(), StatusCode::OK);
+            let answer = signed_answer(&signer, &json_body(start).await, counter);
+            let now = crate::tls::unix_seconds().unwrap();
+            let finished = send(&router, post_json(FINISH, answer)).await;
+            assert_eq!(finished.status(), StatusCode::OK, "{user:?}");
+            let cookie = finished
+                .headers()
+                .get(SET_COOKIE)
+                .map(|cookie| cookie.to_str().unwrap().to_owned());
+            let lifetime = json_body(finished).await["expires_at"].as_u64().unwrap() - now;
+            (lifetime, cookie)
+        };
+        // A session's clock counts whole seconds since the gateway started,
+        // so it can read a second behind the wall clock.
+        let lasts =
+            |lifetime: u64, expected: u64| (expected - 1..=expected + 5).contains(&lifetime);
+
+        let (lifetime, cookie) = approve(json!({})).await;
+        assert!(lasts(lifetime, session), "{user:?} session {lifetime}");
+        assert!(cookie.unwrap().contains(&format!("; Max-Age={session};")));
+        let (lifetime, _) = approve(json!({ "forward_scope": "fleet" })).await;
+        assert!(lasts(lifetime, session), "{user:?} forward {lifetime}");
+        for body in [
+            json!({ "client_csr_pem": csr }),
+            json!({ "client_csr_pem": csr, "forward_scope": "fleet" }),
+        ] {
+            let (lifetime, _) = approve(body).await;
+            assert!(lasts(lifetime, certificate), "{user:?} cert {lifetime}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn user_lifetimes_follow_their_file_without_a_restart() {
+    let ttls_dir = tempfile::tempdir().unwrap();
+    let ttls = ttls_dir.path().join("ttls.toml");
+    let write = |contents: &str| std::fs::write(&ttls, contents).unwrap();
+    write("[\"alice@example.test\"]\nsession_ttl_seconds = 7200\n");
+    let site = format!("user_ttls_file = {ttls:?}");
+    let (state, router, signer, identities, _dir) = identity_gateway(&site).await;
+    name_key(&state, &identities, Some("alice@example.test"));
+    let table = state.user_ttls_file().unwrap();
+
+    let mut counter = 0;
+    // The session a new sign-in gets: its cookie, and that cookie's lifetime.
+    let mut sign_in = async || {
+        counter += 1;
+        let assertion = sign_in(&router, &signer, counter).await;
+        let signed = request("/").header(AUTHORIZATION, assertion);
+        let signed = send(&router, signed.body(Body::empty()).unwrap()).await;
+        assert_eq!(signed.status(), StatusCode::OK);
+        let cookie = signed.headers()[SET_COOKIE].to_str().unwrap();
+        let lifetime = cookie.split_once("Max-Age=").unwrap().1;
+        let lifetime: u64 = lifetime.split_once(';').unwrap().0.parse().unwrap();
+        (shomei_cookie(&signed), lifetime)
+    };
+    let (session, lifetime) = sign_in().await;
+    assert_eq!(lifetime, 7200);
+
+    assert!(!table.reload().unwrap());
+    write("[\"alice@example.test\"]\nsession_ttl_seconds = 90\n");
+    assert!(table.reload().unwrap());
+    assert_eq!(sign_in().await.1, 90);
+    // A session keeps the lifetime it was given.
+    let open = request("/").header(COOKIE, &session);
+    let open = send(&router, open.body(Body::empty()).unwrap()).await;
+    assert_eq!(open.status(), StatusCode::OK);
+
+    // A file that does not parse, names a setting that does not exist, or
+    // sets a lifetime for what this gateway does not issue changes nothing.
+    for broken in [
+        "[\"alice@example.test\"\n",
+        "[\"alice@example.test\"]\nssh_ttl_seconds = 60\n",
+        "[\"alice@example.test\"]\nsession_ttl_seconds = 0\n",
+        "[\"alice@example.test\"]\ntcp_cert_ttl_seconds = 60\n",
+    ] {
+        write(broken);
+        assert!(table.reload().is_err(), "{broken}");
+        assert_eq!(sign_in().await.1, 90);
+    }
+
+    // A user who leaves the file, or whose file is gone, gets the gateway's.
+    write("[\"bob@example.test\"]\nsession_ttl_seconds = 90\n");
+    assert!(table.reload().unwrap());
+    assert_eq!(sign_in().await.1, 600);
+    write("[\"alice@example.test\"]\nsession_ttl_seconds = 90\n");
+    assert!(table.reload().unwrap());
+    std::fs::remove_file(&ttls).unwrap();
+    assert!(table.reload().unwrap());
+    assert_eq!(sign_in().await.1, 600);
 }
